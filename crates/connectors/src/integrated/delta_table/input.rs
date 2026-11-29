@@ -5051,22 +5051,22 @@ impl DeltaTableInputEndpointInner {
         let mut projection: Vec<Expr> = Vec::new();
         for field in logical_schema.fields() {
             if partition_columns.contains(field.name()) {
-                // The log keys partition values by physical name. The Hive
-                // `key=value` directory layout is convention, not protocol, so
-                // a missing key is an error rather than a guess from the path.
+                // The log keys partition values by physical name. A key that is
+                // absent from a present map is a NULL partition: Spark writes
+                // `remove` actions for `__HIVE_DEFAULT_PARTITION__` files that
+                // way. With no map at all there is nothing to read, and the
+                // `key=value` directory layout is convention, not protocol.
                 let key = physical_name(field);
-                let value = partition_values
-                    .and_then(|values| values.get(&key))
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "error processing {description}: the Delta log action records no value for partition column '{}' (log key '{key}'); a partition column is not stored in the data file, so 'partitionValues' is the only source.",
-                            field.name()
-                        )
-                    })?;
+                let values = partition_values.ok_or_else(|| {
+                    anyhow!(
+                        "error processing {description}: the Delta log action records no 'partitionValues' for partition column '{}' (log key '{key}'); a partition column is not stored in the data file, so 'partitionValues' is the only source.",
+                        field.name()
+                    )
+                })?;
                 // The log stores partition values as strings.
-                let literal = match value {
-                    Some(value) => lit(value.clone()),
-                    None => lit(ScalarValue::Null),
+                let literal = match values.get(&key) {
+                    Some(Some(value)) => lit(value.clone()),
+                    Some(None) | None => lit(ScalarValue::Null),
                 };
                 projection.push(
                     literal
@@ -6278,7 +6278,7 @@ mod column_mapping_tests {
 #[cfg(test)]
 mod partition_projection_tests {
     use super::*;
-    use arrow::array::{Int64Array, StringArray};
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
     use datafusion::prelude::SessionContext;
     use std::sync::Arc;
 
@@ -6366,6 +6366,55 @@ mod partition_projection_tests {
             partition_column_values(df, "REGION").await,
             vec![PARTITION_VALUE; 2],
             "every row takes the partition value from the log action"
+        );
+    }
+
+    /// A NULL partition, recorded either as a null value (Spark's `add`) or by
+    /// leaving the key out (Spark's `remove`), reads as SQL NULL both ways so
+    /// the remove retracts exactly the rows the add inserted.
+    #[tokio::test]
+    async fn a_null_or_missing_partition_value_reads_as_null() {
+        let table_schema = ArrowSchema::new(vec![
+            ArrowField::new("id", ArrowDataType::Int64, false),
+            ArrowField::new("region", ArrowDataType::Utf8, true),
+        ]);
+        let batch = RecordBatch::try_from_iter(vec![(
+            "id",
+            Arc::new(Int64Array::from(vec![1i64, 2])) as ArrayRef,
+        )])
+        .unwrap();
+        for partition_values in [
+            HashMap::from([("region".to_string(), None)]),
+            HashMap::from([("other".to_string(), Some("x".to_string()))]),
+        ] {
+            let df = SessionContext::new().read_batch(batch.clone()).unwrap();
+            let file_schema = df.schema().clone();
+            let projection = DeltaTableInputEndpointInner::partition_projection(
+                &table_schema,
+                &["region".to_string()],
+                Some(&partition_values),
+                &file_schema,
+                &[],
+                "a data file",
+            )
+            .unwrap();
+            let batches = df.select(projection).unwrap().collect().await.unwrap();
+            let region = batches[0].column_by_name("region").unwrap();
+            assert_eq!(region.null_count(), 2, "{partition_values:?}");
+        }
+
+        let df = SessionContext::new().read_batch(batch).unwrap();
+        assert!(
+            DeltaTableInputEndpointInner::partition_projection(
+                &table_schema,
+                &["region".to_string()],
+                None,
+                df.schema(),
+                &[],
+                "a data file",
+            )
+            .is_err(),
+            "an action with no partitionValues at all is still an error"
         );
     }
 
