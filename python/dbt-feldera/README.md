@@ -221,10 +221,10 @@ models:
     raw_events:              # materialized: table
       +append_only: true
       +lateness:
-        created_at: "INTERVAL 2 DAYS"
+        created_at: "INTERVAL '2' DAY"
     daily_events:            # materialized: view, with or without stored
       +lateness:
-        event_day: "INTERVAL 1 DAY"
+        event_day: "INTERVAL '1' DAY"
 ```
 
 - On a `table` model, `lateness` appends `LATENESS <expr>` to each named
@@ -232,6 +232,11 @@ models:
   its `WITH` options. An unknown column name fails the run.
 - On a `view` model, `lateness` emits a `LATENESS "<view>".<column> <expr>;`
   statement after the view. The view's SQL is not changed.
+- Write each bound as an SQL-standard interval literal, such as
+  `INTERVAL '2' DAY` or `INTERVAL '6' HOUR`. Forms like `INTERVAL 2 DAYS`
+  compile, but they normalize to a multiplication that the Delta connector
+  cannot evaluate when it reads a snapshot by `timestamp_column`, so the
+  pipeline fails to start.
 
 These follow the documented Feldera semantics
 ([time-series guide](https://docs.feldera.com/tutorials/time-series)):
@@ -256,7 +261,10 @@ These follow the documented Feldera semantics
   `timestamp_column` is set. Without it, a snapshot can move the waterline to
   its newest row before older rows are read, and those rows are dropped. Set
   `options={'timestamp_column': '<col>'}` on every source whose table has
-  lateness, using the same column or one that orders it.
+  lateness, naming the column that carries the lateness. The snapshot is then
+  read in ascending ranges, each one lateness bound wide. The value is used as
+  an SQL identifier, so quote a mixed-case column inside the string:
+  `options={'timestamp_column': '"EventTs"'}`.
 - Set `append_only` only on insert-only inputs, such as Delta tables read
   without deletes or updates. An append-only table cannot be modified or
   deleted from.

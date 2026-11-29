@@ -20,11 +20,11 @@ def test_lateness_and_append_only_config_compile(tmp_path, monkeypatch):
         "      database: feldera\n      schema: example\n      threads: 1\n"
     )
     (tmp_path / "models" / "events.sql").write_text(
-        "{{ config(materialized='table', append_only=true, lateness={'event_ts': 'INTERVAL 2 DAYS'}) }}\n"
+        "{{ config(materialized='table', append_only=true, lateness={'event_ts': \"INTERVAL '2' DAY\"}) }}\n"
         "id BIGINT,\nattrs MAP<VARCHAR, INT>,\n-- event time\nevent_ts TIMESTAMP NOT NULL -- trailing\n"
     )
     (tmp_path / "models" / "daily.sql").write_text(
-        "{{ config(materialized='view', stored=true, connectors=[], lateness={'day': 'INTERVAL 1 DAY'}) }}\n"
+        "{{ config(materialized='view', stored=true, connectors=[], lateness={'day': \"INTERVAL '1' DAY\"}) }}\n"
         "select cast(event_ts as date) as day, count(*) as n from {{ ref('events') }} group by 1\n-- end"
     )
     monkeypatch.chdir(tmp_path)
@@ -46,7 +46,7 @@ def test_lateness_and_append_only_config_compile(tmp_path, monkeypatch):
 
     program = impl._pipeline_state.assemble_program("example")
     impl._pipeline_state.reset()
-    assert "event_ts TIMESTAMP NOT NULL LATENESS INTERVAL 2 DAYS -- trailing" in program
+    assert "event_ts TIMESTAMP NOT NULL LATENESS INTERVAL '2' DAY -- trailing" in program
     assert "WITH ('append_only' = 'true')" in program
     assert program.index('CREATE TABLE "events"') < program.index('CREATE MATERIALIZED VIEW "daily"')
-    assert program.rstrip().endswith('-- end\n        ;\n        LATENESS "daily".day INTERVAL 1 DAY;')
+    assert program.rstrip().endswith("-- end\n        ;\n        LATENESS \"daily\".day INTERVAL '1' DAY;")
