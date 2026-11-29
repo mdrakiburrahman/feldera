@@ -10,9 +10,13 @@
     {%- set table_name = this.identifier -%}
     {%- set connectors = config.get('connectors', []) -%}
     {%- set stored = config.get('stored', false) -%}
+    {%- set lateness = config.get('lateness', {}) -%}
     {%- set table_options = [] -%}
     {%- if stored -%}
         {%- do table_options.append("'materialized' = 'true'") -%}
+    {%- endif -%}
+    {%- if config.get('append_only', false) -%}
+        {%- do table_options.append("'append_only' = 'true'") -%}
     {%- endif -%}
     {%- if connectors -%}
         {%- do table_options.append("'connectors' = '" ~ (connectors | tojson) ~ "'") -%}
@@ -20,7 +24,7 @@
 
     {%- set table_sql -%}
         CREATE TABLE {{ this }} (
-            {{ sql }}
+            {{ adapter.apply_column_lateness(sql, lateness) if lateness else sql }}
         )
         {%- if table_options %}
         WITH ({{ table_options | join(', ') }})

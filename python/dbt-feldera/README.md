@@ -208,7 +208,57 @@ struct field names case-insensitively. It returns one connector configuration:
 ```
 
 The default read mode is `snapshot`. Pass `mode='snapshot_and_follow'` to keep
-reading changes, and `options={...}` for additional Delta connector settings.
+reading changes, and `options={...}` for additional Delta connector settings,
+such as `options={'timestamp_column': 'event_ts'}`.
+
+### Lateness and append-only inputs
+
+Both are set by config, so the model SQL is unchanged:
+
+```yaml
+models:
+  my_project:
+    raw_events:              # materialized: table
+      +append_only: true
+      +lateness:
+        created_at: "INTERVAL 2 DAYS"
+    daily_events:            # materialized: view, with or without stored
+      +lateness:
+        event_day: "INTERVAL 1 DAY"
+```
+
+- On a `table` model, `lateness` appends `LATENESS <expr>` to each named
+  column definition, and `append_only: true` adds `'append_only' = 'true'` to
+  its `WITH` options. An unknown column name fails the run.
+- On a `view` model, `lateness` emits a `LATENESS "<view>".<column> <expr>;`
+  statement after the view. The view's SQL is not changed.
+
+These follow the documented Feldera semantics
+([time-series guide](https://docs.feldera.com/tutorials/time-series)):
+
+- Lateness is a promise about the input, not a retention setting. Updates that
+  arrive further than the bound behind the column's waterline are dropped.
+  Choose a bound that covers the source's worst-case reprocessing or backfill
+  window.
+- Feldera discards state only when the program can prove it is safe. That
+  needs lateness on a column used by a temporal filter, window, or grouping
+  key. It does not change query results while the promise holds.
+- Annotate view columns only where lateness cannot be put on an input column,
+  for example on a timestamp derived in a view. Only top-level view columns
+  can be annotated.
+- Set `append_only` only on insert-only inputs, such as Delta tables read
+  without deletes or updates. An append-only table cannot be modified or
+  deleted from.
+- On a table with a primary key, an update is a delete of the old row plus an
+  insert. If the old row is behind the waterline, the whole update is ignored.
+  Put lateness only on a column that is never updated for old rows, such as an
+  event or ingestion time.
+- The adapter does not emit `emit_final`. It is experimental, and dbt models
+  are expected to show current results rather than only finalized windows.
+
+Treat lateness on full-volume, unfiltered inputs as a correctness contract.
+Backfills older than the bound are silently dropped, so widen the bound, or do
+a cold rebuild, before replaying older history.
 
 ### `incremental` — Unsupported
 
@@ -288,7 +338,10 @@ Set `feldera_safe_seed_reuse: true` in dbt vars to materialize seed tables and
 reuse a running pipeline only when its program, UDFs, runtime settings, and
 compilation profile match. The adapter verifies the full seed row multiset,
 preserving duplicates. A nonempty seed is re-ingested if its stored table is
-empty; partial or conflicting data fails and requires a cold rebuild. This mode
+empty; partial or conflicting data fails and requires a cold rebuild. Before
+re-ingesting an empty seed, the adapter waits until any earlier HTTP push into
+that table, for example from an interrupted run, has been processed, then
+checks again. This mode
 rejects `--full-refresh`. Enabling it for a pipeline whose seed tables were not
 materialized requires a cold rebuild first. Serialize builds and other writers
 to seed tables while checking.

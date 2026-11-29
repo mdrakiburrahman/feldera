@@ -220,7 +220,7 @@ class PipelineStateManager:
         views = {}
         dependencies = {}
         for ddl in view_ddls:
-            statement = sqlglot.parse_one(ddl, dialect=FelderaDependencyDialect)
+            statement = sqlglot.parse_one(parser._split_statements(ddl)[0], dialect=FelderaDependencyDialect)
             if not isinstance(statement, exp.Create) or not isinstance(statement.this, exp.Table):
                 raise RuntimeError("Cannot determine dependencies of a registered view")
             name = parser._normalize_identifier(statement.this)

@@ -74,7 +74,8 @@ class TestSafeSeedReuse(unittest.TestCase):
             with self.subTest(stored_values=stored_values):
                 stored = pa.record_batch([pa.array(stored_values, type=pa.int64())], names=["id"])
                 pipeline = Mock()
-                pipeline.query_arrow.side_effect = [iter([stored]), iter([populated])]
+                reads = [iter([stored])] * (2 if should_push else 1)
+                pipeline.query_arrow.side_effect = [*reads, iter([populated])]
                 client = Mock()
                 adapter = Mock()
                 adapter._get_client.return_value = client
@@ -107,6 +108,7 @@ class TestSafeSeedReuse(unittest.TestCase):
                 if should_push:
                     adapter.push_seed_data.assert_called_once_with("pipe", "seed", [{"id": 1}])
                 adapter._verify_seed_rows.assert_called_once_with(pipeline, "seed", [{"id": 1}])
+                self.assertEqual(adapter._wait_for_pending_ingress.call_count, int(should_push))
 
     def test_safe_finalize_macro_refuses_failed_nodes(self):
         from jinja2 import Environment

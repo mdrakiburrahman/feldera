@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+import time
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +54,54 @@ CATALOG_COLUMNS: tuple[str, ...] = (
 
 _BOOL_TYPES = frozenset({"BOOLEAN", "BOOL"})
 """Boolean types cast via ``bool()``."""
+
+
+def _identifier_key(name: str, quoted: bool) -> str:
+    return name if quoted else name.casefold()
+
+
+def apply_column_lateness(columns_sql: str, lateness: dict) -> str:
+    """Append ``LATENESS <expr>`` to the named column definitions of a table body."""
+    import sqlglot
+    from sqlglot.tokens import TokenType
+
+    pending = {}
+    for column, expr in (lateness or {}).items():
+        quoted = len(column) > 1 and column[0] == column[-1] == '"'
+        pending[_identifier_key(column[1:-1] if quoted else column, quoted)] = (column, str(expr))
+
+    segments, current, depth, angle = [], [], 0, 0
+    for token in sqlglot.Tokenizer().tokenize(columns_sql):
+        if token.token_type in (TokenType.L_PAREN, TokenType.L_BRACKET):
+            depth += 1
+        elif token.token_type in (TokenType.R_PAREN, TokenType.R_BRACKET):
+            depth -= 1
+        elif token.token_type == TokenType.LT and current and current[-1].text.upper() in ("MAP", "ARRAY"):
+            angle += 1
+        elif token.token_type == TokenType.GT and angle:
+            angle -= 1
+        elif token.token_type == TokenType.COMMA and depth == 0 and angle == 0:
+            segments.append(current)
+            current = []
+            continue
+        current.append(token)
+    segments.append(current)
+
+    inserts = []
+    for tokens in segments:
+        if not tokens:
+            continue
+        first = tokens[0]
+        match = pending.pop(_identifier_key(first.text, first.token_type == TokenType.IDENTIFIER), None)
+        if match is not None:
+            inserts.append((tokens[-1].end + 1, match[1]))
+    if pending:
+        missing = ", ".join(column for column, _ in pending.values())
+        raise ValueError(f"lateness config names columns not declared in the table: {missing}")
+
+    for position, expr in sorted(inserts, reverse=True):
+        columns_sql = f"{columns_sql[:position]} LATENESS {expr}{columns_sql[position:]}"
+    return columns_sql
 
 
 class FelderaAdapter(BaseAdapter):
@@ -428,6 +477,10 @@ class FelderaAdapter(BaseAdapter):
         return ""
 
     @available
+    def apply_column_lateness(self, columns_sql: str, lateness: dict) -> str:
+        return apply_column_lateness(columns_sql, lateness)
+
+    @available
     def register_table(self, pipeline_name: str, table_name: str, table_sql: str) -> str:
         """
         Register a CREATE TABLE statement with the pipeline state manager.
@@ -631,6 +684,9 @@ class FelderaAdapter(BaseAdapter):
                 stored = (
                     safe_seed_reuse and existing is not None and self._seed_rows_present(deployed, table_name, rows)
                 )
+                if rows and not stored and safe_seed_reuse and existing is not None:
+                    self._wait_for_pending_ingress(deployed, table_name, creds.timeout)
+                    stored = self._seed_rows_present(deployed, table_name, rows)
                 if rows and not stored:
                     self.push_seed_data(pipeline_name, table_name, rows)
                     logger.info(
@@ -689,6 +745,34 @@ class FelderaAdapter(BaseAdapter):
         zone = match.group("zone") or ""
         retained = fraction[:precision]
         return match.group("prefix") + (f".{retained}" if retained else "") + zone
+
+    @staticmethod
+    def _wait_for_pending_ingress(pipeline: Pipeline, table_name: str, timeout_s: float) -> None:
+        """Wait until an earlier HTTP push into *table_name* is buffered nowhere and fully processed.
+
+        An interrupted run can leave a seed push in flight; until the pipeline processes it the
+        table reads empty and would be pushed a second time.
+        """
+        prefix = f"{table_name}.api-ingress-".casefold()
+        deadline = time.monotonic() + timeout_s
+        while True:
+            stats = pipeline.stats()
+            pending = any(
+                (endpoint.endpoint_name or "").casefold().startswith(prefix)
+                and ((endpoint.metrics.buffered_records or 0) if endpoint.metrics else 0)
+                for endpoint in stats.inputs
+            )
+            if not pending:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"An earlier seed push into '{table_name}' is still pending")
+            time.sleep(0.2)
+        metrics = stats.global_metrics
+        target = (metrics.total_input_records or 0) - (metrics.buffered_input_records or 0)
+        while (pipeline.stats().global_metrics.total_completed_records or 0) < target:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"An earlier seed push into '{table_name}' is still being processed")
+            time.sleep(0.2)
 
     @staticmethod
     def _seed_rows_present(pipeline: Pipeline, table_name: str, expected_rows: list) -> bool:

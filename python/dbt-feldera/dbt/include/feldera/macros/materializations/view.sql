@@ -38,6 +38,10 @@
         {%- endif %}
         AS
         {{ sql }}
+        {%- for column, expr in config.get('lateness', {}).items() %}
+        ;
+        LATENESS {{ this }}.{{ column }} {{ expr }}
+        {%- endfor %}
     {%- endset -%}
 
     {{ adapter.register_view(pipeline_name, view_name, view_sql) }}
