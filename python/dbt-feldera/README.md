@@ -243,9 +243,20 @@ These follow the documented Feldera semantics
 - Feldera discards state only when the program can prove it is safe. That
   needs lateness on a column used by a temporal filter, window, or grouping
   key. It does not change query results while the promise holds.
-- Annotate view columns only where lateness cannot be put on an input column,
-  for example on a timestamp derived in a view. Only top-level view columns
-  can be annotated.
+- Feldera infers waterlines for view columns derived monotonically from
+  annotated input columns, such as `CAST(created_at AS DATE)`. Prefer that and
+  leave views unannotated.
+- An explicit view `LATENESS` is a separate promise about the view's output.
+  Feldera discards any view change older than the bound behind the view's
+  waterline, whatever its cause. That includes retractions from a mutable
+  joined table, such as a dimension update that rewrites old rows. Annotate a
+  view only when every input that can change its old rows is covered by the
+  bound. Only top-level view columns can be annotated.
+- A Delta snapshot is read in no particular order unless the connector's
+  `timestamp_column` is set. Without it, a snapshot can move the waterline to
+  its newest row before older rows are read, and those rows are dropped. Set
+  `options={'timestamp_column': '<col>'}` on every source whose table has
+  lateness, using the same column or one that orders it.
 - Set `append_only` only on insert-only inputs, such as Delta tables read
   without deletes or updates. An append-only table cannot be modified or
   deleted from.
@@ -257,8 +268,13 @@ These follow the documented Feldera semantics
   are expected to show current results rather than only finalized windows.
 
 Treat lateness on full-volume, unfiltered inputs as a correctness contract.
-Backfills older than the bound are silently dropped, so widen the bound, or do
-a cold rebuild, before replaying older history.
+Bounds measured on a filtered or sampled run are observations, not a
+guarantee for the full table. Commit time minus the newest event time
+underestimates how late older rows arrive, so derive bounds from each file's
+minimum event time against the advancing event frontier, and leave out
+sources that rewrite old rows. Backfills older than the bound are silently
+dropped, so widen the bound, or do a cold rebuild, before replaying older
+history.
 
 ### `incremental` — Unsupported
 
