@@ -119,6 +119,36 @@ echo "amd64 manifest: $MANIFEST"
 docker buildx imagetools inspect --raw "$IMAGE_REPOSITORY@$MANIFEST" | jq -r '.config.digest'
 ```
 
+### Run a source image with persistent storage
+
+The image runs as `ubuntu` (UID/GID 1000) with state under `~/.feldera`:
+embedded PostgreSQL in `data`, pipeline storage in `local-runner`, and the
+compiler cache in `compiler`. The build precompiles the runtime crates into
+`/home/ubuntu/.feldera/compiler` (about 5 GiB), so a fresh volume mounted there
+or at `~/.feldera` hides that cache and the first pipeline compiles every
+dependency again. To keep it, copy the cache into the volume once, at the same
+path, before the manager starts. For example, in a Kubernetes init container
+that runs this image with the volume at `/seed`:
+
+```bash
+[ -e /seed/compiler/.seeded ] || {
+  mkdir -p /seed/compiler /seed/pg /seed/runner &&
+  cp -a /home/ubuntu/.feldera/compiler/. /seed/compiler/ &&
+  touch /seed/compiler/.seeded; }
+```
+
+Then mount the volume's `compiler` subdirectory at
+`/home/ubuntu/.feldera/compiler`, mount the volume at `/data`, set
+`fsGroup: 1000`, and append these arguments to the image entrypoint:
+
+```text
+--pg-embed-working-directory=/data/pg --runner-working-directory=/data/runner
+```
+
+Pipelines run in the manager's container and inherit its environment, so
+Azure credential variables such as `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`
+are set on the manager. Set `runtime_config.hosts` to 1.
+
 ### Use a source-built compiler with Enterprise Helm 0.391.0
 
 The compiler, not the API server, produces the pipeline binary and links its
