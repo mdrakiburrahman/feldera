@@ -104,6 +104,10 @@ docker buildx build --platform linux/amd64 -f deploy/Dockerfile \
   --tag "$IMAGE" --push .
 ```
 
+Add `--build-arg FELDERA_SPARK_COMPAT=true` to make Spark semantics the
+compiler default, as the fork Enterprise compiler image does. Without it,
+pipelines opt in through `program_config.spark_compat`.
+
 Record the pushed index digest, the linux/amd64 manifest digest, and its config
 digest. These commands require `jq` and registry read access:
 

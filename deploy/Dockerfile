@@ -132,4 +132,7 @@ FROM base AS release
 # Run the precompile phase to speed up Rust compilations during deployment
 RUN ./feldera/build/pipeline-manager --bind-address=0.0.0.0 --sql-compiler-path=$HOME/feldera/build/sql2dbsp-jar-with-dependencies.jar --compilation-cargo-lock-path=$HOME/feldera/Cargo.lock --dbsp-override-path=$HOME/feldera --precompile
 ENV BANNER_ADDR=localhost
+# Set to true to make the SQL compiler default to Spark semantics (--sparkCompat).
+ARG FELDERA_SPARK_COMPAT=
+ENV FELDERA_SPARK_COMPAT=$FELDERA_SPARK_COMPAT
 ENTRYPOINT ["./feldera/build/pipeline-manager", "--bind-address=0.0.0.0", "--sql-compiler-path=/home/ubuntu/feldera/build/sql2dbsp-jar-with-dependencies.jar", "--compilation-cargo-lock-path=/home/ubuntu/feldera/Cargo.lock", "--dbsp-override-path=/home/ubuntu/feldera", "--demos-dir", "/home/ubuntu/feldera/demos/sql"]
