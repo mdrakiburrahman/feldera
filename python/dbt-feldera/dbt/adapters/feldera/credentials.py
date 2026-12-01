@@ -27,6 +27,7 @@ class FelderaCredentials(Credentials):
               compilation_profile: dev
               workers: 4
               timeout: 300
+              seed_ingress_timeout: 86400
     """
 
     host: str = "http://localhost:8080"
@@ -37,6 +38,8 @@ class FelderaCredentials(Credentials):
     workers: int = 4
     runtime_config: Optional[dict[str, Any]] = None
     timeout: int = 300
+    # Seconds a seed push may wait for an unreachable pipeline, e.g. during a catchup commit.
+    seed_ingress_timeout: int = 86400
 
     @property
     def type(self) -> str:

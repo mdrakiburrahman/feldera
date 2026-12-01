@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 # Singleton for pipeline state shared across threads
 _pipeline_state = PipelineStateManager()
 
+_SEED_PUSH_ATTEMPTS = 5
+_SEED_SETTLE_S = 60.0
+_SEED_STATS_POLL_S = 5.0
+
 # ── SQL type classification sets ──────────────────────────────────────
 # Used by _convert_agate_rows and related helpers.
 
@@ -568,19 +572,104 @@ class FelderaAdapter(BaseAdapter):
         :param table_name: The target table name.
         :param data: A list of dicts representing rows to ingest.
         :return: An empty string.
+
+        A proxy timeout or dropped connection leaves it unknown whether the
+        pipeline received the rows, so the push is never blindly repeated:
+        the table's ingress record count is compared with its count before
+        the push, after it has stopped changing. The push is repeated only
+        if no rows arrived, and a partial delivery fails.
         """
         client = self._get_client()
         try:
             p = _pipeline_state.get_pipeline(client, pipeline_name)
             if p is None:
                 p = Pipeline.get(pipeline_name, client)
-            p.input_json(table_name, data)
+            deadline = time.monotonic() + self._get_credentials().seed_ingress_timeout
+            baseline = self._ingress_metrics(p, table_name, deadline)[0]
+            for attempt in range(1, _SEED_PUSH_ATTEMPTS + 1):
+                try:
+                    token = p.input_json(table_name, data, wait=False)
+                except Exception as exc:
+                    if not self._is_ambiguous_ingress_failure(exc) or attempt == _SEED_PUSH_ATTEMPTS:
+                        raise
+                    delivered = self._settled_ingress_records(p, table_name, deadline) - baseline
+                    if delivered == len(data):
+                        logger.warning(
+                            "Seed push to '%s.%s' failed after delivery (%s); reconciled %d rows",
+                            pipeline_name,
+                            table_name,
+                            exc,
+                            delivered,
+                        )
+                        self._wait_for_pending_ingress(p, table_name, max(deadline - time.monotonic(), 0))
+                        break
+                    if delivered:
+                        raise RuntimeError(
+                            f"Seed push to '{table_name}' was partially ingested ({delivered} of {len(data)} "
+                            "rows); a cold rebuild is required"
+                        ) from exc
+                    logger.warning(
+                        "Seed push to '%s.%s' was not ingested (%s); retrying (%d/%d)",
+                        pipeline_name,
+                        table_name,
+                        exc,
+                        attempt,
+                        _SEED_PUSH_ATTEMPTS - 1,
+                    )
+                    time.sleep(min(2**attempt, 60))
+                else:
+                    p.wait_for_token(token)
+                    break
             logger.info("Pushed %d rows to '%s.%s'", len(data), pipeline_name, table_name)
         except Exception as exc:
             logger.error("Failed to push seed data to '%s.%s': %s", pipeline_name, table_name, exc)
             raise
 
         return ""
+
+    @staticmethod
+    def _is_ambiguous_ingress_failure(exc: Exception) -> bool:
+        """True if an ingress POST failed without showing whether the pipeline received its rows."""
+        import requests
+
+        if isinstance(exc, FelderaAPIError):
+            return exc.status_code in (502, 503, 504)
+        return isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+
+    @staticmethod
+    def _ingress_metrics(pipeline: Pipeline, table_name: str, deadline: float) -> Tuple[int, int]:
+        """Return received and buffered records of *table_name*'s HTTP ingress, retrying an unreachable pipeline."""
+        prefix = f"{table_name}.api-ingress-".casefold()
+        while True:
+            try:
+                stats = pipeline.stats()
+            except Exception as exc:
+                if not FelderaAdapter._is_ambiguous_ingress_failure(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(_SEED_STATS_POLL_S)
+                continue
+            total = buffered = 0
+            for endpoint in stats.inputs:
+                if (endpoint.endpoint_name or "").casefold().startswith(prefix) and endpoint.metrics:
+                    total += endpoint.metrics.total_records or 0
+                    buffered += endpoint.metrics.buffered_records or 0
+            return total, buffered
+
+    @staticmethod
+    def _settled_ingress_records(pipeline: Pipeline, table_name: str, deadline: float) -> int:
+        """Wait until *table_name*'s ingress count stops changing, so no failed request is still delivering rows."""
+        last = None
+        stable_since = time.monotonic()
+        while True:
+            current = FelderaAdapter._ingress_metrics(pipeline, table_name, deadline)
+            now = time.monotonic()
+            if current != last or current[1]:
+                last, stable_since = current, now
+            elif now - stable_since >= _SEED_SETTLE_S:
+                return current[0]
+            if now >= deadline:
+                raise TimeoutError(f"Seed ingress into '{table_name}' did not settle after a failed push")
+            time.sleep(_SEED_STATS_POLL_S)
 
     @available
     def stash_seed(

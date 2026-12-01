@@ -110,6 +110,40 @@ class TestSafeSeedReuse(unittest.TestCase):
                 adapter._verify_seed_rows.assert_called_once_with(pipeline, "seed", [{"id": 1}])
                 self.assertEqual(adapter._wait_for_pending_ingress.call_count, int(should_push))
 
+    def test_ambiguous_seed_push_failure_is_reconciled_before_any_retry(self):
+        from feldera.rest.errors import FelderaAPIError
+
+        def stats(total):
+            endpoint = SimpleNamespace(
+                endpoint_name="Seed.api-ingress-0", metrics=SimpleNamespace(total_records=total, buffered_records=0)
+            )
+            return SimpleNamespace(inputs=[endpoint])
+
+        response = Mock(status_code=503, headers={}, text='{"error_code": "PipelineInteractionUnreachable"}')
+        rows = [{"id": 1}, {"id": 2}]
+        for delivered, pushes, error in ((2, 1, None), (0, 2, None), (1, 1, RuntimeError)):
+            with self.subTest(delivered=delivered):
+                pipeline = Mock()
+                pipeline.input_json.side_effect = [FelderaAPIError("timeout (30s)", response), "token"]
+                pipeline.stats.side_effect = [stats(5)] + [stats(5 + delivered)] * 3
+                adapter = Mock()
+                adapter._get_credentials.return_value = SimpleNamespace(seed_ingress_timeout=60)
+                for name in ("_is_ambiguous_ingress_failure", "_ingress_metrics", "_settled_ingress_records"):
+                    getattr(adapter, name).side_effect = getattr(FelderaAdapter, name)
+                with (
+                    patch("dbt.adapters.feldera.impl._pipeline_state.get_pipeline", return_value=pipeline),
+                    patch("dbt.adapters.feldera.impl._SEED_SETTLE_S", 0),
+                    patch("dbt.adapters.feldera.impl.time.sleep"),
+                ):
+                    if error:
+                        with self.assertRaisesRegex(error, "partially ingested"):
+                            FelderaAdapter.push_seed_data(adapter, "pipe", "seed", rows)
+                    else:
+                        FelderaAdapter.push_seed_data(adapter, "pipe", "seed", rows)
+                self.assertEqual(pipeline.input_json.call_count, pushes)
+                self.assertEqual(pipeline.wait_for_token.call_count, int(pushes == 2))
+                self.assertEqual(adapter._wait_for_pending_ingress.call_count, int(delivered == 2))
+
     def test_safe_finalize_macro_refuses_failed_nodes(self):
         from jinja2 import Environment
 
