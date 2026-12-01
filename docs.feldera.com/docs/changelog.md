@@ -10,6 +10,8 @@ Source edition can be found on github.
 
 ## Unreleased
 
+- Non-indexed Delta CDC outputs can opt in to a higher insert multiplicity with
+  `max_insert_weight`; the default and the deletion limit are unchanged.
 - `MIN` over window frames ignores NULL partial results, including mixed-NULL `ROWS` and `RANGE` frames.
 - dbt-feldera isolated unit tests preserve profile storage settings without
   adding storage bounds or implicitly enabling storage autoscaling.

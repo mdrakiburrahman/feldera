@@ -24,6 +24,15 @@ The connector has two ways of applying a view's changes to a Delta table, chosen
 
 ## CDC mode
 
+A non-indexed CDC output writes one physical row per copy, not one row per
+distinct value. By default it rejects a single input record with more than
+1,000,000 copies. In the fork, set `max_insert_weight` in this Delta
+transport's `config` to change the positive limit, for example
+`"max_insert_weight": "1158498"`. Use a quoted decimal integer from 1 to
+10,000,000 so the stock Enterprise control plane can pass it through. Larger
+weights cost proportionally more time and storage; they use the same bounded
+write batches and commit protocol. The deletion limit remains 1,000,000.
+
 The Delta Lake format does not support efficient real-time deletes and updates.
 To delete a record from a Delta table, one must first locate the record, which
 often requires an expensive table scan. This limitation makes it inefficient to

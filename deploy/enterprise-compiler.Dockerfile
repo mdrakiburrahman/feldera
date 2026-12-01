@@ -1,4 +1,5 @@
-FROM public.ecr.aws/feldera/compiler-server:0.391.0@sha256:df97e718f2544d95b120b2ab87250abb16e097f46f27d20be00587ce2f9fde79
+ARG BASE_IMAGE=public.ecr.aws/feldera/compiler-server:0.391.0@sha256:df97e718f2544d95b120b2ab87250abb16e097f46f27d20be00587ce2f9fde79
+FROM ${BASE_IMAGE}
 
 # build-enterprise-compiler.sh puts only the reviewed runtime sources in crates/.
 COPY --chown=ubuntu crates/ feldera/crates/

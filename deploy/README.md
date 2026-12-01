@@ -119,13 +119,13 @@ echo "amd64 manifest: $MANIFEST"
 docker buildx imagetools inspect --raw "$IMAGE_REPOSITORY@$MANIFEST" | jq -r '.config.digest'
 ```
 
-### Use a source-built compiler with Enterprise Helm 0.391.0
+### Use a source-built compiler with Enterprise Helm 0.391.0 or 0.392.0
 
 The compiler, not the API server, produces the pipeline binary and links its
 Delta and OneLake Files readers. `build-enterprise-compiler.sh` takes the reviewed public
 runtime sources and manifests, and the SQL compiler sources from the
 current **committed** revision. It builds
-the jar with the 0.391.0 Maven project version, leaving the official compiler
+the jar with the selected release's Maven project version, leaving the official compiler
 executable, Enterprise crates and entrypoint in the pinned
 licensed image. It then repeats the vendor precompile with those sources.
 The release lockfile keeps its existing package versions and checksums. The overlay
@@ -133,18 +133,19 @@ adds `glob` to the connector dependencies and the bounded `fancy-regex` fallback
 to the SQL runtime; its transitive dependencies are already locked.
 This tests selected changes on the release ABI, not all of `main` on Enterprise.
 
-Run in a non-shallow clone with the public v0.391.0 commit available, using
+Run in a non-shallow clone with the selected public release commit available, using
 Java 21, Maven and Docker Buildx. Publish only to a **private** registry that
 the cluster can pull from:
 
 ```bash
+export FELDERA_ENTERPRISE_VERSION=0.392.0  # defaults to 0.391.0 when unset
 export IMAGE="registry.example.com/private/compiler-server:$(git rev-parse --short=12 HEAD)"
 bash deploy/build-enterprise-compiler.sh
 docker push "$IMAGE"
 docker buildx imagetools inspect "$IMAGE"
 ```
 
-Keep the official chart and its `felderaVersion` at 0.391.0. Its shared
+Keep the official chart and its `felderaVersion` at the matching release. Its shared
 repository value affects all components. Instead, use a Helm post-renderer
 that runs Kustomize on the rendered manifest with this `images` entry
 (substitute the pushed index digest):

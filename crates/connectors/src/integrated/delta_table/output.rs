@@ -214,6 +214,7 @@ struct DeltaTableWriterInner {
     endpoint_id: EndpointId,
     endpoint_name: String,
     config: DeltaTableWriterConfig,
+    max_insert_weight: i64,
     /// The view's columns, which the cursors append rows of.
     row_schema: Arc<ArrowSchema>,
     /// The table's columns: the view's, and in cdc mode `__feldera_op` and `__feldera_ts`.
@@ -268,6 +269,8 @@ pub struct DeltaTableWriter {
 
 /// Limit on the number of records buffered in memory in the encoder.
 const CHUNK_SIZE: usize = 100_000;
+
+const MAX_CONFIGURED_INSERT_WEIGHT: i64 = 10_000_000;
 
 /// Size at which the writer closes the current Parquet file and starts a new one.
 ///
@@ -405,10 +408,33 @@ impl DeltaTableWriter {
             struct_fields.push(StructField::new(f.name(), data_type, f.is_nullable()));
         }
 
+        // Stock control planes pass unknown transport options through as strings.
+        // Consume this writer option before passing storage options on to delta-rs.
+        let mut writer_config = config.clone();
+        let max_insert_weight = match writer_config.object_store_config.remove("max_insert_weight") {
+            None => MAX_DUPLICATES,
+            Some(_) if is_index || config.is_merge() => {
+                return Err(ControllerError::invalid_transport_configuration(
+                    endpoint_name,
+                    "max_insert_weight requires a non-indexed CDC output",
+                ));
+            }
+            Some(s) => s
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (1..=MAX_CONFIGURED_INSERT_WEIGHT).contains(n))
+                .ok_or_else(|| {
+                    ControllerError::invalid_transport_configuration(endpoint_name, &format!(
+                        "max_insert_weight must be a decimal integer from 1 to {MAX_CONFIGURED_INSERT_WEIGHT}"
+                    ))
+                })?,
+        };
+
         let inner = Arc::new(DeltaTableWriterInner {
             endpoint_id,
             endpoint_name: endpoint_name.to_string(),
-            config: config.clone(),
+            config: writer_config,
+            max_insert_weight,
             row_schema,
             arrow_schema,
             struct_fields,
@@ -1522,11 +1548,11 @@ async fn stream_encode_and_write(
             }
 
             let mut w = cursor.weight();
-            if !(-MAX_DUPLICATES..=MAX_DUPLICATES).contains(&w) {
+            if !(-MAX_DUPLICATES..=inner.max_insert_weight).contains(&w) {
                 return Err(WriteError::Deterministic(anyhow!(
                     "Unable to output record with very large weight {w}. \
-                     Consider adjusting your SQL queries to avoid duplicate output records, \
-                     e.g., using 'SELECT DISTINCT'."
+                     Allowed weights for this Delta output: -{MAX_DUPLICATES} to {}.",
+                    inner.max_insert_weight
                 )));
             }
 
@@ -5809,6 +5835,107 @@ pub mod parallel {
         assert!(result.is_err(), "should fail after exhausting retries");
         // encode() resets progress to 0 after all ranges fail.
         assert_eq!(records_written(&endpoint), 0);
+    }
+
+    #[engine_test]
+    pub fn positive_weight_limit_commits_each_copy(engine: &dyn ConnectorTestEngine) {
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+        const COPIES: i64 = 1_158_498;
+        let dir = TempDir::new().unwrap();
+        let relation = relations::basic("delta_input");
+        let endpoint = |limit: Option<&str>| {
+            let mut cfg = json!({"uri": dir.path(), "mode": "truncate", "max_retries": 0});
+            if let Some(limit) = limit {
+                cfg["max_insert_weight"] = json!(limit);
+            }
+            DeltaTableWriter::new(
+                EndpointId::default(),
+                "duplicates",
+                &serde_json::from_value(cfg).unwrap(),
+                &None,
+                &relation,
+                Weak::new(),
+                CancellationToken::new(),
+                false,
+                false,
+                true,
+                None,
+            )
+        };
+        let batch = |copies: i64| {
+            let rows = Updates::from_json(
+                published_schema(&relation),
+                &[
+                    (copies, r#"{"id":1,"b":true,"s":"repeated"}"#),
+                    (3, r#"{"id":2,"b":true,"s":"ordinary"}"#),
+                    (-2, r#"{"id":3,"b":false,"s":"deleted"}"#),
+                ],
+            )
+            .unwrap();
+            engine
+                .output_batch(&relation, rows.rows(), rows.weights())
+                .unwrap()
+        };
+        let snapshot = || {
+            TOKIO
+                .block_on(deltalake::open_table(
+                    url::Url::from_file_path(dir.path()).unwrap(),
+                ))
+                .unwrap()
+        };
+
+        assert!(endpoint(Some("10000001")).is_err());
+        let mut default = endpoint(None).unwrap();
+        default.consumer().batch_start(0, OutputBatchType::Delta);
+        assert!(default.encode(batch(COPIES)).is_err());
+        default.consumer().batch_end();
+        assert_eq!(snapshot().get_file_uris().unwrap().count(), 0);
+        drop(default);
+
+        let mut writer = endpoint(Some("1158498")).unwrap();
+        for w in [COPIES + 1, -1_000_001] {
+            writer.consumer().batch_start(0, OutputBatchType::Delta);
+            assert!(writer.encode(batch(w)).is_err());
+            writer.consumer().batch_end();
+            assert_eq!(snapshot().get_file_uris().unwrap().count(), 0);
+        }
+        let before = snapshot().version().unwrap();
+        writer.consumer().batch_start(1, OutputBatchType::Delta);
+        writer.encode(batch(COPIES)).unwrap();
+        assert_eq!(snapshot().version().unwrap(), before);
+        writer.consumer().batch_end();
+        let committed = snapshot();
+        assert_eq!(committed.version().unwrap(), before + 1);
+
+        let mut counts = [0i64; 3];
+        for path in committed.get_file_uris().unwrap() {
+            let file = std::fs::File::open(dir.path().join(&*path)).unwrap();
+            let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+                .unwrap()
+                .build()
+                .unwrap();
+            for rows in reader {
+                let rows = rows.unwrap();
+                let ids = rows
+                    .column_by_name("id")
+                    .unwrap()
+                    .as_primitive::<Int64Type>();
+                let ops = rows
+                    .column_by_name("__feldera_op")
+                    .unwrap()
+                    .as_string::<i32>();
+                for i in 0..rows.num_rows() {
+                    match (ids.value(i), ops.value(i)) {
+                        (1, "i") => counts[0] += 1,
+                        (2, "i") => counts[1] += 1,
+                        (3, "d") => counts[2] += 1,
+                        other => panic!("unexpected committed row: {other:?}"),
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [COPIES, 3, 2]);
     }
 
     #[engine_test]
