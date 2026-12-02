@@ -1,5 +1,4 @@
 import re
-import time
 import uuid
 from copy import deepcopy
 from datetime import datetime
@@ -13,7 +12,8 @@ from sqlglot.tokens import Tokenizer, TokenType
 from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.feldera.column import _char_sql_type
 from dbt.adapters.feldera.pipeline_manager import PipelineStateManager
-from feldera.enums import CompilationProfile, PipelineStatus, ProgramStatus
+from dbt.adapters.feldera.progress import wait_for_idle, wait_for_pipeline
+from feldera.enums import CompilationProfile, PipelineStatus
 from feldera.pipeline import Pipeline
 from feldera.pipeline_builder import PipelineBuilder
 from feldera.rest.errors import FelderaAPIError
@@ -51,15 +51,7 @@ def _query_only(sql):
 
 
 def _wait_for_sql(pipeline, timeout):
-    started = time.monotonic()
-    while time.monotonic() - started < timeout:
-        status = pipeline.program_status()
-        if status in (ProgramStatus.SqlCompiled, ProgramStatus.CompilingRust, ProgramStatus.Success):
-            return
-        if status not in (ProgramStatus.Pending, ProgramStatus.CompilingSql):
-            raise RuntimeError(f"Unit test SQL compilation failed: {status}: {pipeline.program_error()}")
-        time.sleep(0.2)
-    raise TimeoutError("Unit test SQL compilation timed out")
+    wait_for_pipeline(pipeline, timeout, "sql", poll_interval=0.2)
 
 
 def _inspect(pipeline, expected_views):
@@ -167,15 +159,18 @@ def run_unit_test(
         pipeline.modify(sql=actual_sql + "\n\n" + expected)
         PipelineStateManager._wait_for_compilation(pipeline, timeout)
         _inspect(pipeline, {"dbt_unit_actual", "dbt_unit_expected"})
-        pipeline.start()
+        pipeline.start(wait=False)
+        wait_for_pipeline(pipeline, timeout, "running")
         if pipeline.program_info()["schema"]["inputs"]:
-            started = time.monotonic()
-            while not pipeline.stats().global_metrics.total_processed_records:
-                if time.monotonic() - started >= timeout:
-                    raise TimeoutError("Unit test clock did not advance")
-                time.sleep(0.2)
+            wait_for_pipeline(
+                pipeline,
+                timeout,
+                "clock",
+                poll_interval=0.2,
+                condition=lambda stats: bool(stats["global_metrics"].get("total_processed_records")),
+            )
             pipeline.pause()
-        pipeline.wait_for_idle(timeout_s=timeout)
+        wait_for_idle(pipeline, timeout)
         columns = [field["name"] for field in selected]
         projection = ", ".join(quoted[name.lower()] for name in columns)
         rows = []

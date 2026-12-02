@@ -1,12 +1,12 @@
 import logging
 import threading
-import time
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, Dict, List, Optional, Tuple
 
 import agate
 
-from feldera.enums import CompilationProfile, PipelineFieldSelector, PipelineStatus, ProgramStatus
+from dbt.adapters.feldera.progress import wait_for_pipeline
+from feldera.enums import CompilationProfile, PipelineStatus
 from feldera.pipeline import Pipeline
 from feldera.pipeline_builder import PipelineBuilder
 from feldera.rest.errors import FelderaAPIError
@@ -400,11 +400,12 @@ class PipelineStateManager:
                 udf_toml=udf_toml,
             )
 
-            p = builder.create(wait=True) if create_only else builder.create_or_replace(wait=True)
+            p = builder.create(wait=False) if create_only else builder.create_or_replace(wait=False)
+            self._wait_for_compilation(p, timeout)
             logger.info("Pipeline '%s' compiled successfully, starting...", pipeline)
 
-            p.start()
-            p.wait_for_status(PipelineStatus.RUNNING, timeout=timeout)
+            p.start(wait=False)
+            wait_for_pipeline(p, timeout, "running")
             logger.info("Pipeline '%s' is running", pipeline)
 
             self._deployed_sql[pipeline] = sql
@@ -551,8 +552,8 @@ class PipelineStateManager:
 
             logger.info("Pipeline '%s' recompiled with views, starting...", pipeline)
 
-            p.start()
-            p.wait_for_status(PipelineStatus.RUNNING, timeout=timeout)
+            p.start(wait=False)
+            wait_for_pipeline(p, timeout, "running")
             logger.info("Pipeline '%s' is running with views", pipeline)
 
             self._deployed_sql[pipeline] = full_sql
@@ -594,68 +595,7 @@ class PipelineStateManager:
         timeout: int,
         poll_interval: float = 1.0,
     ) -> None:
-        """
-        Wait for a pipeline to finish compiling using the Pipeline SDK.
-
-        Polls ``pipeline.program_status()`` until compilation succeeds or
-        fails, raising on error or timeout.
-
-        :param pipeline: The Pipeline object to monitor.
-        :param timeout: Maximum seconds to wait for compilation.
-        :param poll_interval: Seconds between status polls.
-        :raises TimeoutError: If compilation does not finish within *timeout*.
-        :raises RuntimeError: If compilation fails (SQL error, Rust error, etc.).
-        """
-        compiling_states = (
-            ProgramStatus.Pending,
-            ProgramStatus.CompilingSql,
-            ProgramStatus.SqlCompiled,
-            ProgramStatus.CompilingRust,
-        )
-
-        start_time = time.monotonic()
-        while True:
-            elapsed = time.monotonic() - start_time
-            if elapsed > timeout:
-                raise TimeoutError(f"Timed out waiting for pipeline '{pipeline.name}' to compile after {timeout}s")
-
-            status = pipeline.program_status()
-
-            if status == ProgramStatus.Success:
-                pipeline.refresh(PipelineFieldSelector.ALL)
-                return
-
-            if status not in compiling_states:
-                error = pipeline.program_error()
-                error_message = f"Pipeline '{pipeline.name}' failed to compile: {status}\n"
-
-                sql_errors = error.get("sql_compilation", {}).get("messages")
-                if sql_errors:
-                    for sql_error in sql_errors:
-                        error_message += (
-                            f"{sql_error.get('error_type', '')}\n"
-                            f"{sql_error.get('message', '')}\n"
-                            f"Code snippet:\n{sql_error.get('snippet', '')}\n"
-                        )
-                    raise RuntimeError(error_message)
-
-                rust_error = error.get("rust_compilation")
-                if rust_error is not None:
-                    error_message += f"Rust Error: {rust_error}\n"
-
-                system_error = error.get("system_error")
-                if system_error is not None:
-                    error_message += f"System Error: {system_error}"
-
-                raise RuntimeError(error_message)
-
-            logger.debug(
-                "Pipeline '%s' still compiling (status=%s), waiting %.1fs",
-                pipeline.name,
-                status,
-                poll_interval,
-            )
-            time.sleep(poll_interval)
+        wait_for_pipeline(pipeline, timeout, "compilation", poll_interval=poll_interval)
 
     def has_pending_views(self) -> bool:
         """

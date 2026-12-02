@@ -314,6 +314,9 @@ class TestPipelineReuse(unittest.TestCase):
         self.pipeline.status.return_value = PipelineStatus.RUNNING
         self.pipeline.udf_rust.return_value = "rust"
         self.pipeline.udf_toml.return_value = "toml"
+        waiter = patch("dbt.adapters.feldera.pipeline_manager.wait_for_pipeline")
+        self.addCleanup(waiter.stop)
+        waiter.start()
 
     def update(self, **overrides):
         args = {
@@ -413,8 +416,15 @@ class TestPipelineReuse(unittest.TestCase):
         with patch("dbt.adapters.feldera.pipeline_manager.PipelineBuilder") as builder:
             builder.return_value.create.return_value = self.pipeline
             self.manager.deploy(Mock(), "pipe", create_only=True)
-            builder.return_value.create.assert_called_once_with(wait=True)
+            builder.return_value.create.assert_called_once_with(wait=False)
             builder.return_value.create_or_replace.assert_not_called()
+
+    def test_replacement_does_not_use_sdk_compile_or_start_waits(self):
+        with patch("dbt.adapters.feldera.pipeline_manager.PipelineBuilder") as builder:
+            builder.return_value.create_or_replace.return_value = self.pipeline
+            self.manager.deploy(Mock(), "pipe", replace=True)
+            builder.return_value.create_or_replace.assert_called_once_with(wait=False)
+            self.pipeline.start.assert_called_once_with(wait=False)
 
     def test_changes_and_full_refresh_redeploy(self):
         for overrides in (
@@ -429,7 +439,7 @@ class TestPipelineReuse(unittest.TestCase):
                 self.update(**overrides)
                 self.pipeline.stop.assert_called_once_with(force=True)
                 self.pipeline.modify.assert_called_once()
-                self.pipeline.start.assert_called_once()
+                self.pipeline.start.assert_called_once_with(wait=False)
                 self.assertEqual(self.pipeline.clear_storage.called, overrides.get("full_refresh", False))
 
     def test_changed_table_is_not_masked_by_existing_ddl(self):

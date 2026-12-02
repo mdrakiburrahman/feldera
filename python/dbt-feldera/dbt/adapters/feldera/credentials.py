@@ -26,7 +26,7 @@ class FelderaCredentials(Credentials):
               schema: "my_pipeline"
               compilation_profile: dev
               workers: 4
-              timeout: 300
+              no_progress_timeout: 3600
               seed_ingress_timeout: 86400
     """
 
@@ -37,9 +37,14 @@ class FelderaCredentials(Credentials):
     spark_compat: bool = False
     workers: int = 4
     runtime_config: Optional[dict[str, Any]] = None
-    timeout: int = 300
+    timeout: int = 3600
+    no_progress_timeout: Optional[int] = None
     # Seconds a seed push may wait for an unreachable pipeline, e.g. during a catchup commit.
     seed_ingress_timeout: int = 86400
+
+    @property
+    def progress_timeout(self) -> int:
+        return self.timeout if self.no_progress_timeout is None else self.no_progress_timeout
 
     @property
     def type(self) -> str:

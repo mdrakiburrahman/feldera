@@ -16,6 +16,7 @@ from dbt.adapters.feldera.column import FelderaColumn
 from dbt.adapters.feldera.connections import FelderaConnectionHandle, FelderaConnectionManager
 from dbt.adapters.feldera.credentials import FelderaCredentials
 from dbt.adapters.feldera.pipeline_manager import PipelineStateManager
+from dbt.adapters.feldera.progress import wait_for_pipeline
 from dbt.adapters.feldera.relation import FelderaRelation
 from feldera.pipeline import Pipeline
 from feldera.rest.errors import FelderaAPIError
@@ -524,7 +525,7 @@ class FelderaAdapter(BaseAdapter):
             compilation_profile=creds.compilation_profile,
             spark_compat=creds.spark_compat if spark_compat is None else spark_compat,
             workers=creds.workers,
-            timeout=creds.timeout,
+            timeout=creds.progress_timeout,
             runtime_config=creds.runtime_config,
             udf_sql=udf_sql,
             udf_rust=udf_rust,
@@ -545,10 +546,7 @@ class FelderaAdapter(BaseAdapter):
         p = _pipeline_state.get_pipeline(client, pipeline_name)
         if p is not None:
             creds = self._get_credentials()
-            p.wait_for_status(
-                expected_status=__import__("feldera.enums", fromlist=["PipelineStatus"]).PipelineStatus.RUNNING,
-                timeout=creds.timeout,
-            )
+            wait_for_pipeline(p, creds.progress_timeout, "running")
         return ""
 
     @available
@@ -758,7 +756,7 @@ class FelderaAdapter(BaseAdapter):
                 compilation_profile=creds.compilation_profile,
                 spark_compat=creds.spark_compat if spark_compat is None else spark_compat,
                 workers=creds.workers,
-                timeout=creds.timeout,
+                timeout=creds.progress_timeout,
                 runtime_config=creds.runtime_config,
                 udf_sql=udf_sql,
                 udf_rust=udf_rust,
@@ -800,7 +798,7 @@ class FelderaAdapter(BaseAdapter):
                 compilation_profile=creds.compilation_profile,
                 spark_compat=creds.spark_compat if spark_compat is None else spark_compat,
                 workers=creds.workers,
-                timeout=creds.timeout,
+                timeout=creds.progress_timeout,
                 full_refresh=full_refresh,
                 runtime_config=creds.runtime_config,
                 udf_sql=udf_sql,
@@ -926,7 +924,7 @@ class FelderaAdapter(BaseAdapter):
             udf_sql,
             udf_rust,
             udf_toml,
-            credentials.timeout,
+            credentials.progress_timeout,
             runtime_config=credentials.runtime_config,
         )
 

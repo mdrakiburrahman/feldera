@@ -14,7 +14,7 @@ class TestFelderaCredentials(unittest.TestCase):
         self.assertIsNone(creds.pipeline_name)
         self.assertEqual(creds.compilation_profile, "dev")
         self.assertEqual(creds.workers, 4)
-        self.assertEqual(creds.timeout, 300)
+        self.assertEqual(creds.progress_timeout, 3600)
 
     def test_type_property(self):
         """Test that the type property returns 'feldera'."""
@@ -53,6 +53,9 @@ class TestFelderaCredentials(unittest.TestCase):
         self.assertEqual(creds.compilation_profile, "optimized")
         self.assertEqual(creds.workers, 16)
         self.assertEqual(creds.timeout, 600)
+        self.assertEqual(creds.progress_timeout, 600)
+        creds.no_progress_timeout = 1200
+        self.assertEqual(creds.progress_timeout, 1200)
 
 
 if __name__ == "__main__":

@@ -144,6 +144,8 @@ def test_scratch_preserves_duplicates_nulls_and_cleans_up(clock, expected_sql):
         patch("dbt.adapters.feldera.isolated_unit.PipelineBuilder") as builder,
         patch("dbt.adapters.feldera.isolated_unit._wait_for_sql"),
         patch("dbt.adapters.feldera.isolated_unit.PipelineStateManager._wait_for_compilation"),
+        patch("dbt.adapters.feldera.isolated_unit.wait_for_pipeline"),
+        patch("dbt.adapters.feldera.isolated_unit.wait_for_idle") as wait_idle,
     ):
         builder.return_value.create.return_value = pipeline
         _, table = run_unit_test(
@@ -151,12 +153,12 @@ def test_scratch_preserves_duplicates_nulls_and_cleans_up(clock, expected_sql):
         )
     assert len(table.rows) == 5
     assert len(sqlglot.parse(pipeline.modify.call_args.kwargs["sql"])) == 2
-    pipeline.start.assert_called_once_with()
+    pipeline.start.assert_called_once_with(wait=False)
     if clock:
         pipeline.pause.assert_called_once_with()
     else:
         pipeline.pause.assert_not_called()
-    pipeline.wait_for_idle.assert_called_once_with(timeout_s=30)
+    wait_idle.assert_called_once_with(pipeline, 30)
     pipeline.delete.assert_called_once_with(clear_storage=True)
 
 

@@ -73,8 +73,11 @@ my_project:
       schema: "my_pipeline"          # maps to the Feldera pipeline name
       compilation_profile: dev       # dev | unoptimized | optimized
       workers: 4
-      timeout: 300
+      no_progress_timeout: 3600     # seconds without observable pipeline progress
 ```
+
+`no_progress_timeout` defaults to 3600 seconds. The legacy `timeout` setting
+remains supported as a fallback when `no_progress_timeout` is not set.
 
 ### Concept mapping
 

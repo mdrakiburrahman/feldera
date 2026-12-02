@@ -80,7 +80,8 @@ class TestSafeSeedReuse(unittest.TestCase):
                 adapter = Mock()
                 adapter._get_client.return_value = client
                 adapter._get_credentials.return_value = SimpleNamespace(
-                    compilation_profile="dev", spark_compat=False, workers=1, timeout=30, runtime_config={}
+                    compilation_profile="dev", spark_compat=False, workers=1, timeout=30, progress_timeout=30,
+                    runtime_config={}
                 )
                 adapter._read_udfs.return_value = ("", "", "")
                 adapter._convert_agate_rows.return_value = [{"id": 1}]
