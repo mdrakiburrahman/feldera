@@ -1,3 +1,4 @@
+import hashlib
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -234,7 +235,7 @@ class TestSafeSeedReuse(unittest.TestCase):
             project_root = Path(temp_dir)
             seed_path = project_root / "seeds" / "seed.csv"
             seed_path.parent.mkdir()
-            original = b"id,name\r\n1,alpha\r\n"
+            original = bytes.fromhex("efbbbf") + b"id,name\r\n1,alpha\r\n"
             seed_path.write_bytes(original)
             writer_root = project_root / "shared"
             adapter = Mock()
@@ -247,7 +248,10 @@ class TestSafeSeedReuse(unittest.TestCase):
 
             connector = FelderaAdapter.seed_file_input_connector(adapter, "pipe", "seed", "seeds/seed.csv")
             copied_path = next(writer_root.glob("*.csv"))
+            self.assertEqual(copied_path.name, f"{hashlib.sha256(original).hexdigest()}.csv")
             self.assertEqual(copied_path.read_bytes(), original)
+            unchanged = FelderaAdapter.seed_file_input_connector(adapter, "pipe", "seed", "seeds/seed.csv")
+            self.assertEqual(unchanged["transport"]["config"]["path"], connector["transport"]["config"]["path"])
             self.assertEqual(connector["transport"]["name"], "file_input")
             self.assertEqual(connector["transport"]["config"], {
                 "path": f"/var/lib/feldera/dbt-seeds/{copied_path.name}",
@@ -312,6 +316,36 @@ class TestSafeSeedReuse(unittest.TestCase):
             macro()
         adapter.finalize_seeds.assert_not_called()
 
+    def test_seed_macro_attaches_finite_file_connector(self):
+        from jinja2 import Environment
+
+        macro_path = Path(__file__).parents[2] / "dbt/include/feldera/macros/materializations/seed.sql"
+        adapter = Mock()
+        adapter.convert_type.return_value = "BIGINT"
+        adapter.quote_seed_column.side_effect = lambda name, _: f'"{name}"'
+        adapter.register_table.return_value = ""
+        connector = {
+            "transport": {"name": "file_input", "config": {"path": "/feldera-seeds/a.csv", "follow": False}},
+            "format": {"name": "csv", "config": {"headers": True}},
+            "labels": ["dbt_seed"],
+            "distributed": False,
+        }
+        adapter.seed_file_input_connector.return_value = connector
+        model = {"schema": "pipe", "name": "seed", "original_file_path": "seeds/seed.csv", "config": {}}
+        table = SimpleNamespace(column_names=["id"])
+        env = Environment(extensions=["jinja2.ext.do"])
+        env.globals.update(
+            adapter=adapter,
+            var=lambda name, default=None: default,
+            **{"return": lambda _: ""},
+        )
+        macro = env.from_string(macro_path.read_text(encoding="utf-8")).make_module().feldera__create_csv_table
+        macro(model, table)
+        sql = adapter.register_table.call_args.args[2]
+        self.assertIn("/feldera-seeds/a.csv", sql)
+        self.assertIn("dbt_seed", sql)
+        adapter.seed_file_input_connector.assert_called_once_with("pipe", "seed", "seeds/seed.csv")
+
     def test_seed_macro_materializes_only_when_safe_reuse_is_enabled(self):
         from jinja2 import Environment
 
@@ -323,6 +357,7 @@ class TestSafeSeedReuse(unittest.TestCase):
             adapter.quote_seed_column.side_effect = lambda name, _: f'"{name}"'
             adapter.register_table.return_value = ""
             adapter.stash_seed.return_value = ""
+            adapter.seed_file_input_connector.return_value = None
             model = {
                 "schema": "pipe",
                 "name": "seed",

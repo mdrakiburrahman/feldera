@@ -137,7 +137,8 @@ query.
 | `compilation_profile` | `dev`                   | SQL compilation profile: `dev` (fast compile), `unoptimized`, or `optimized` (best runtime performance)          |
 | `spark_compat` | `false` | Enable the fork's Spark SQL semantics. The `spark_compat` project variable overrides the profile. Requires the fork's compiler, manager, and Python SDK. |
 | `workers`             | `4`                     | Number of pipeline worker threads                                                                                |
-| `timeout`             | `300`                   | Legacy wait fallback when `no_progress_timeout` is unset                                                               |
+| `no_progress_timeout` | `3600`                  | Seconds without observable progress before waits and seed-ingress retries fail                                           |
+| `timeout`             | `3600`                  | Legacy fallback when `no_progress_timeout` is unset                                                                    |
 | `pipeline_start_mode` | `running`               | `running` waits for startup; `accepted` returns after accepted-start revision verification                           |
 | `seed_input_mode`     | `http`                  | `http` pushes seed rows; `file` uses private finite file connectors                                                     |
 | `seed_input_writer_root` | _(none)_              | Absolute path where the dbt process writes immutable seed CSVs                                                         |

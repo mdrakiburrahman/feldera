@@ -84,6 +84,8 @@ def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(tmp_path, m
         "barrier_test:\n  target: dev\n  outputs:\n    dev:\n"
         "      type: feldera\n      host: http://localhost:8080\n"
         "      database: feldera\n      schema: example\n      threads: 1\n"
+        "      seed_input_mode: file\n      seed_input_writer_root: /tmp/seed-files\n"
+        "      seed_input_runtime_root: /feldera-seeds\n"
     )
     (tmp_path / "models" / "source.sql").write_text(
         "{{ config(materialized='table', connectors=[{'transport': {'name': 'delta_table_input'}}]) }} id BIGINT"
@@ -103,8 +105,7 @@ def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(tmp_path, m
         patch.object(FelderaAdapter, "create_schema"),
         patch.object(FelderaAdapter, "register_table", register_table),
         patch.object(FelderaAdapter, "register_view", return_value=""),
-        patch.object(FelderaAdapter, "seed_input_mode", return_value="file"),
-        patch.object(FelderaAdapter, "finalize_seeds", return_value=""),
+        patch.object(FelderaAdapter, "finalize_seeds", lambda *args: ""),
         patch(
             "dbt.adapters.feldera.connections.FelderaConnectionManager.execute",
             return_value=(AdapterResponse(_message="OK"), agate.Table([], [])),

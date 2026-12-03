@@ -743,6 +743,7 @@ class FelderaAdapter(BaseAdapter):
     def _is_ambiguous_ingress_failure(exc: Exception) -> bool:
         """True if an ingress POST failed without showing whether the pipeline received its rows."""
         import requests
+
         from feldera.rest.errors import FelderaCommunicationError, FelderaTimeoutError
 
         if isinstance(exc, FelderaAPIError):
