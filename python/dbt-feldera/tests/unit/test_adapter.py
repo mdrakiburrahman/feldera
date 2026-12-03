@@ -115,26 +115,39 @@ class TestSafeSeedReuse(unittest.TestCase):
         from feldera.rest.errors import FelderaAPIError
 
         def stats(total):
-            endpoint = SimpleNamespace(
-                endpoint_name="Seed.api-ingress-0", metrics=SimpleNamespace(total_records=total, buffered_records=0)
-            )
-            return SimpleNamespace(inputs=[endpoint])
+            return {
+                "global_metrics": {"incarnation_uuid": "instance"},
+                "inputs": [{
+                    "endpoint_name": "Seed.api-ingress-0",
+                    "metrics": {"total_records": total, "buffered_records": 0},
+                }],
+            }
 
         response = Mock(status_code=503, headers={}, text='{"error_code": "PipelineInteractionUnreachable"}')
         rows = [{"id": 1}, {"id": 2}]
         for delivered, pushes, error in ((2, 1, None), (0, 2, None), (1, 1, RuntimeError)):
             with self.subTest(delivered=delivered):
                 pipeline = Mock()
+                pipeline.name = "pipe"
+                pipeline.client.get_pipeline.return_value = SimpleNamespace(
+                    program_status="Success", deployment_status="Running", deployment_error=None
+                )
                 pipeline.input_json.side_effect = [FelderaAPIError("timeout (30s)", response), "token"]
-                pipeline.stats.side_effect = [stats(5)] + [stats(5 + delivered)] * 3
+                pipeline.client.get_pipeline_stats.side_effect = [stats(5)] + [stats(5 + delivered)] * 4
+                pipeline.client.completion_status.return_value = {"status": "complete"}
+                pipeline.client.generate_completion_token.return_value = "recovered"
                 adapter = Mock()
-                adapter._get_credentials.return_value = SimpleNamespace(seed_ingress_timeout=60)
-                for name in ("_is_ambiguous_ingress_failure", "_ingress_metrics", "_settled_ingress_records"):
-                    getattr(adapter, name).side_effect = getattr(FelderaAdapter, name)
+                adapter._get_credentials.return_value = SimpleNamespace(progress_timeout=60)
+                adapter._is_ambiguous_ingress_failure.side_effect = FelderaAdapter._is_ambiguous_ingress_failure
+                now = [0.0]
                 with (
                     patch("dbt.adapters.feldera.impl._pipeline_state.get_pipeline", return_value=pipeline),
                     patch("dbt.adapters.feldera.impl._SEED_SETTLE_S", 0),
-                    patch("dbt.adapters.feldera.impl.time.sleep"),
+                    patch("dbt.adapters.feldera.impl.time.monotonic", side_effect=lambda: now[0]),
+                    patch(
+                        "dbt.adapters.feldera.impl.time.sleep",
+                        side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds),
+                    ),
                 ):
                     if error:
                         with self.assertRaisesRegex(error, "partially ingested"):
@@ -142,8 +155,78 @@ class TestSafeSeedReuse(unittest.TestCase):
                     else:
                         FelderaAdapter.push_seed_data(adapter, "pipe", "seed", rows)
                 self.assertEqual(pipeline.input_json.call_count, pushes)
-                self.assertEqual(pipeline.wait_for_token.call_count, int(pushes == 2))
-                self.assertEqual(adapter._wait_for_pending_ingress.call_count, int(delivered == 2))
+                pipeline.wait_for_token.assert_not_called()
+                if delivered == 2:
+                    pipeline.client.generate_completion_token.assert_called_with("pipe", "seed", "api-ingress-0")
+
+    def test_seed_retries_continue_past_four_failures_only_with_progress(self):
+        from feldera.rest.errors import FelderaAPIError
+
+        for advancing in (False, True):
+            with self.subTest(advancing=advancing):
+                pipeline = Mock()
+                pipeline.name = "pipe"
+                pipeline.client.get_pipeline.return_value = SimpleNamespace(
+                    program_status="Success", deployment_status="Running", deployment_error=None
+                )
+                pipeline.client.get_pipeline_stats.side_effect = lambda *_: {
+                    "global_metrics": {"incarnation_uuid": "instance", "transaction_id": now[0] if advancing else 1},
+                    "inputs": [],
+                }
+                response = Mock(status_code=503, headers={}, text="unreachable")
+                pipeline.input_json.side_effect = [FelderaAPIError("timeout", response)] * 6 + ["token"]
+                pipeline.client.completion_status.return_value = {"status": "complete"}
+                adapter = Mock()
+                adapter._get_credentials.return_value = SimpleNamespace(progress_timeout=10)
+                adapter._is_ambiguous_ingress_failure.side_effect = FelderaAdapter._is_ambiguous_ingress_failure
+                now = [0.0]
+                with (
+                    patch("dbt.adapters.feldera.impl._pipeline_state.get_pipeline", return_value=pipeline),
+                    patch("dbt.adapters.feldera.impl._SEED_SETTLE_S", 0),
+                    patch("dbt.adapters.feldera.impl.time.monotonic", side_effect=lambda: now[0]),
+                    patch(
+                        "dbt.adapters.feldera.impl.time.sleep",
+                        side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds),
+                    ),
+                ):
+                    if advancing:
+                        FelderaAdapter.push_seed_data(adapter, "pipe", "seed", [{"id": 1}])
+                        self.assertEqual(pipeline.input_json.call_count, 7)
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            FelderaAdapter.push_seed_data(adapter, "pipe", "seed", [{"id": 1}])
+                        self.assertEqual(pipeline.input_json.call_count, 1)
+
+    def test_seed_completion_timeout_does_not_resubmit_rows(self):
+        from feldera.rest.errors import FelderaAPIError
+
+        pipeline = Mock()
+        pipeline.name = "pipe"
+        pipeline.client.get_pipeline.return_value = SimpleNamespace(
+            program_status="Success", deployment_status="Running", deployment_error=None
+        )
+        pipeline.client.get_pipeline_stats.return_value = {
+            "global_metrics": {"incarnation_uuid": "instance"}, "inputs": [],
+        }
+        response = Mock(status_code=503, headers={}, text="unreachable")
+        pipeline.input_json.return_value = "token"
+        pipeline.client.completion_status.side_effect = [
+            FelderaAPIError("timeout", response), {"status": "complete"},
+        ]
+        adapter = Mock()
+        adapter._get_credentials.return_value = SimpleNamespace(progress_timeout=60)
+        now = [0.0]
+        with (
+            patch("dbt.adapters.feldera.impl._pipeline_state.get_pipeline", return_value=pipeline),
+            patch("dbt.adapters.feldera.impl.time.monotonic", side_effect=lambda: now[0]),
+            patch(
+                "dbt.adapters.feldera.impl.time.sleep",
+                side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds),
+            ),
+        ):
+            FelderaAdapter.push_seed_data(adapter, "pipe", "seed", [{"id": 1}])
+        pipeline.input_json.assert_called_once_with("seed", [{"id": 1}], wait=False)
+        self.assertEqual(pipeline.client.completion_status.call_count, 2)
 
     def test_safe_finalize_macro_refuses_failed_nodes(self):
         from jinja2 import Environment

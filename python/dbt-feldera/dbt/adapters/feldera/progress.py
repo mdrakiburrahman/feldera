@@ -25,10 +25,11 @@ def _status_name(value):
 
 
 class _Progress:
-    def __init__(self):
+    def __init__(self, include_ingress=False):
         self.values = {}
         self.high_water = {}
         self.incarnation = None
+        self.include_ingress = include_ingress
 
     def observe(self, descriptor, stats):
         changed = False
@@ -70,7 +71,7 @@ class _Progress:
                 counters[f"{group}.{key}"] = progress.get(key)
         for endpoint in stats.get("inputs", []) if stats else []:
             name = endpoint.get("endpoint_name") or ""
-            if name.lower() == "now" or ".api-ingress-" in name.lower():
+            if name.lower() == "now" or (not self.include_ingress and ".api-ingress-" in name.lower()):
                 continue
             counters[f"input.{name}"] = (endpoint.get("metrics") or {}).get("total_records")
             frontier = (endpoint.get("completed_frontier") or {}).get("completed_at")
@@ -106,7 +107,7 @@ def wait_for_pipeline(
     """Wait for a state or stats condition, timing out only when progress stops."""
     if timeout <= 0:
         raise ValueError("no-progress timeout must be positive")
-    progress = _Progress()
+    progress = _Progress(include_ingress=target == "seed ingress")
     last_progress = last_log = time.monotonic()
     seen_start = False
     while True:
@@ -125,7 +126,7 @@ def wait_for_pipeline(
                     seen_start = True
                 if seen_start and status in ("Stopped", "Stopping"):
                     raise RuntimeError(f"Pipeline '{pipeline.name}' stopped while starting: {status}")
-            elif target in ("clock", "idle") and status in ("Stopped", "Stopping"):
+            elif target in ("clock", "idle", "seed ingress") and status in ("Stopped", "Stopping"):
                 raise RuntimeError(f"Pipeline '{pipeline.name}' stopped while waiting for {target}: {status}")
             stats = None
             if target != "compilation" and status not in (None, "Stopped"):
@@ -146,7 +147,7 @@ def wait_for_pipeline(
                 return
             if target == "running" and status == "Running":
                 return
-            if condition is not None and stats is not None and condition(stats):
+            if condition is not None and stats is not None and now - last_progress < timeout and condition(stats):
                 return
         except (
             FelderaAPIError,

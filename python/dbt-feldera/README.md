@@ -78,6 +78,11 @@ my_project:
 
 `no_progress_timeout` defaults to 3600 seconds. The legacy `timeout` setting
 remains supported as a fallback when `no_progress_timeout` is not set.
+This window also governs seed ingress retries and completion. Ambiguous ingress
+responses are reconciled against HTTP input counters before resubmission;
+partial delivery or a pipeline restart requires a cold rebuild. Seed pushes
+wait for active bootstrap/commit work to finish. The ingress proxy's 30-second
+request timeout is server-side and is not extended by this adapter.
 
 ### Concept mapping
 
