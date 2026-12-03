@@ -533,7 +533,7 @@ class FelderaAdapter(BaseAdapter):
             if package is None:
                 raise ValueError(f"dbt package for seed is not installed: {package_name}")
             package_root = Path(package.project_root).resolve()
-        source = (package_root / original_file_path).resolve()
+        source = Path(os.path.normpath(package_root / original_file_path))
         try:
             source.relative_to(package_root)
         except ValueError as exc:

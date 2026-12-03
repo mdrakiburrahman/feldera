@@ -272,7 +272,10 @@ class TestSafeSeedReuse(unittest.TestCase):
             package_source = Path(temp_dir) / "common"
             (package_source / "seeds").mkdir(parents=True)
             original = b"id\n1\n"
-            (package_source / "seeds" / "roster.csv").write_bytes(original)
+            shared = Path(temp_dir) / "shared" / "roster.csv"
+            shared.parent.mkdir()
+            shared.write_bytes(original)
+            (package_source / "seeds" / "roster.csv").symlink_to(shared)
             (project_root / "dbt_packages").mkdir(parents=True)
             (project_root / "dbt_packages" / "common").symlink_to(package_source)
             adapter = Mock()
