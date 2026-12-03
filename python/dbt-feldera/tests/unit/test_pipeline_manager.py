@@ -330,6 +330,53 @@ class TestPipelineReuse(unittest.TestCase):
             with patch.object(self.manager, "_wait_for_compilation"):
                 return self.manager.update_with_views(Mock(), "pipe", **args)
 
+    def test_accepted_start_confirms_revision_without_waiting_for_running(self):
+        accepted = Mock()
+        accepted.program_code.return_value = self.sql
+        accepted.program_config.return_value = {"profile": "dev", "spark_compat": False}
+        accepted.runtime_config.return_value = self.pipeline.runtime_config.return_value
+        accepted.udf_rust.return_value = "new rust"
+        accepted.udf_toml.return_value = "toml"
+        with (
+            patch("dbt.adapters.feldera.pipeline_manager.Pipeline.get", side_effect=[self.pipeline, accepted]),
+            patch.object(self.manager, "_wait_for_compilation"),
+            patch("dbt.adapters.feldera.pipeline_manager.wait_for_pipeline") as wait_for_pipeline,
+        ):
+            result = self.manager.update_with_views(
+                Mock(),
+                "pipe",
+                runtime_config=self.config,
+                udf_sql=self.udf_sql,
+                udf_rust="new rust",
+                udf_toml="toml",
+                start_mode="accepted",
+            )
+        self.assertIs(result, accepted)
+        self.pipeline.start.assert_called_once_with(wait=False)
+        wait_for_pipeline.assert_not_called()
+
+    def test_accepted_start_rejects_a_different_revision(self):
+        accepted = Mock()
+        accepted.program_code.return_value = "different SQL"
+        accepted.program_config.return_value = {"profile": "dev", "spark_compat": False}
+        accepted.runtime_config.return_value = self.pipeline.runtime_config.return_value
+        accepted.udf_rust.return_value = "new rust"
+        accepted.udf_toml.return_value = "toml"
+        with (
+            patch("dbt.adapters.feldera.pipeline_manager.Pipeline.get", side_effect=[self.pipeline, accepted]),
+            patch.object(self.manager, "_wait_for_compilation"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "different revision: program_code"):
+                self.manager.update_with_views(
+                    Mock(),
+                    "pipe",
+                    runtime_config=self.config,
+                    udf_sql=self.udf_sql,
+                    udf_rust="new rust",
+                    udf_toml="toml",
+                    start_mode="accepted",
+                )
+
     def test_unchanged_pipeline_is_reused(self):
         self.assertIs(self.update(), self.pipeline)
         self.pipeline.stop.assert_not_called()

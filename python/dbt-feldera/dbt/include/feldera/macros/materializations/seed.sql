@@ -15,6 +15,7 @@
     {%- set column_override = model['config'].get('column_types', {}) -%}
     {%- set quote_seed_column = model['config'].get('quote_columns', none) -%}
     {%- set stored = model['config'].get('stored', false) -%}
+    {%- set seed_connector = adapter.seed_file_input_connector(pipeline_name, table_name, model.original_file_path) -%}
 
     {# Build column definitions from agate table schema #}
     {%- set column_defs = [] -%}
@@ -26,14 +27,22 @@
         {%- do column_defs.append(col_def) -%}
     {%- endfor -%}
 
+    {%- set table_options = [] -%}
+    {%- if stored or var('feldera_safe_seed_reuse', false) -%}
+        {%- do table_options.append("'materialized' = 'true'") -%}
+    {%- endif -%}
+    {%- if seed_connector -%}
+        {%- do table_options.append("'connectors' = '" ~ ([seed_connector] | tojson | replace("'", "''")) ~ "'") -%}
+    {%- endif -%}
+
     {# Quote the table name to handle reserved words like 'date' #}
     {%- set table_sql -%}
         CREATE TABLE "{{ table_name }}" (
             {{ column_defs | join(', ') }}
         )
-        {% if stored or var('feldera_safe_seed_reuse', false) %}
-        WITH ('materialized' = 'true')
-        {% endif %}
+        {%- if table_options %}
+        WITH ({{ table_options | join(', ') }})
+        {%- endif %}
     {%- endset -%}
 
     {# Send the table DDL to the pipeline state manager — deployment is deferred to on-run-end #}

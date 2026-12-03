@@ -1,6 +1,9 @@
+import hashlib
 import logging
 import math
+import os
 import re
+import tempfile
 import time
 from collections import Counter
 from decimal import Decimal
@@ -498,6 +501,73 @@ class FelderaAdapter(BaseAdapter):
         return ""
 
     @available
+    def seed_input_mode(self) -> str:
+        credentials = self._get_credentials()
+        mode = getattr(credentials, "seed_input_mode", "http")
+        if mode not in ("http", "file"):
+            raise ValueError("seed_input_mode must be 'http' or 'file'")
+        if mode == "file" and not (
+            getattr(credentials, "seed_input_writer_root", None)
+            and getattr(credentials, "seed_input_runtime_root", None)
+        ):
+            raise ValueError("file seed inputs require seed_input_writer_root and seed_input_runtime_root")
+        return mode
+
+    @available
+    def seed_file_input_connector(self, pipeline_name: str, table_name: str, original_file_path: str) -> dict | None:
+        """Copy the dbt seed into a private shared mount and return a finite input connector."""
+        if self.seed_input_mode() == "http":
+            return None
+
+        credentials = self._get_credentials()
+        project_root = Path(self.config.project_root).resolve()
+        source = (project_root / original_file_path).resolve()
+        try:
+            source.relative_to(project_root)
+        except ValueError as exc:
+            raise ValueError("dbt seed source must be inside the project directory") from exc
+        if not source.is_file():
+            raise FileNotFoundError(f"dbt seed source does not exist: {original_file_path}")
+
+        writer_root_value = Path(credentials.seed_input_writer_root).expanduser()
+        runtime_root = Path(credentials.seed_input_runtime_root)
+        if not writer_root_value.is_absolute() or not runtime_root.is_absolute():
+            raise ValueError("seed input writer and runtime roots must be absolute paths")
+        writer_root = writer_root_value.resolve()
+        writer_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(writer_root, 0o700)
+
+        content = source.read_bytes()
+        filename = f"{hashlib.sha256(content).hexdigest()}.csv"
+        writer_path = writer_root / filename
+        if not writer_path.exists():
+            fd, temporary_path = tempfile.mkstemp(prefix=".dbt-seed-", dir=writer_root)
+            try:
+                with os.fdopen(fd, "wb") as temporary_file:
+                    temporary_file.write(content)
+                    temporary_file.flush()
+                    os.fsync(temporary_file.fileno())
+                try:
+                    os.link(temporary_path, writer_path)
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(temporary_path)
+        if writer_path.read_bytes() != content:
+            raise RuntimeError("immutable seed file content differs from its content-addressed path")
+        os.chmod(writer_path, 0o400)
+
+        return {
+            "transport": {
+                "name": "file_input",
+                "config": {"path": str(runtime_root / filename), "follow": False},
+            },
+            "format": {"name": "csv", "config": {"headers": True}},
+            "labels": ["dbt_seed"],
+            "distributed": False,
+        }
+
+    @available
     def deploy_pipeline(
         self,
         pipeline_name: str,
@@ -526,6 +596,7 @@ class FelderaAdapter(BaseAdapter):
             workers=creds.workers,
             timeout=creds.progress_timeout,
             runtime_config=creds.runtime_config,
+            start_mode=getattr(creds, "pipeline_start_mode", "running"),
             udf_sql=udf_sql,
             udf_rust=udf_rust,
             udf_toml=udf_toml,
@@ -753,6 +824,7 @@ class FelderaAdapter(BaseAdapter):
 
         udf_sql, udf_rust, udf_toml = self._read_udfs(udf_sql_path, udf_rust_path, udf_toml_path)
 
+        seed_input_mode = self.seed_input_mode()
         seed_pipelines = _pipeline_state.get_pending_seed_pipelines()
         for pipeline_name in seed_pipelines:
             logger.info("Finalizing seeds for pipeline '%s'", pipeline_name)
@@ -775,6 +847,7 @@ class FelderaAdapter(BaseAdapter):
                 workers=creds.workers,
                 timeout=creds.progress_timeout,
                 runtime_config=creds.runtime_config,
+                start_mode=getattr(creds, "pipeline_start_mode", "running"),
                 udf_sql=udf_sql,
                 udf_rust=udf_rust,
                 udf_toml=udf_toml,
@@ -785,6 +858,9 @@ class FelderaAdapter(BaseAdapter):
 
             for table_name, agate_table, column_types in _pipeline_state.pop_pending_seeds(pipeline_name):
                 rows = self._convert_agate_rows(agate_table, column_types)
+                if seed_input_mode == "file":
+                    logger.info("Seed '%s.%s' registered as a finite private file input", pipeline_name, table_name)
+                    continue
                 stored = (
                     safe_seed_reuse and existing is not None and self._seed_rows_present(deployed, table_name, rows)
                 )
@@ -818,6 +894,7 @@ class FelderaAdapter(BaseAdapter):
                 timeout=creds.progress_timeout,
                 full_refresh=full_refresh,
                 runtime_config=creds.runtime_config,
+                start_mode=getattr(creds, "pipeline_start_mode", "running"),
                 udf_sql=udf_sql,
                 udf_rust=udf_rust,
                 udf_toml=udf_toml,

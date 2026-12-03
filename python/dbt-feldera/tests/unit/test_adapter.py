@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -227,6 +228,64 @@ class TestSafeSeedReuse(unittest.TestCase):
             FelderaAdapter.push_seed_data(adapter, "pipe", "seed", [{"id": 1}])
         pipeline.input_json.assert_called_once_with("seed", [{"id": 1}], wait=False)
         self.assertEqual(pipeline.client.completion_status.call_count, 2)
+
+    def test_seed_file_connector_preserves_bytes_and_uses_content_addressed_paths(self):
+        with TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir)
+            seed_path = project_root / "seeds" / "seed.csv"
+            seed_path.parent.mkdir()
+            original = b"id,name\r\n1,alpha\r\n"
+            seed_path.write_bytes(original)
+            writer_root = project_root / "shared"
+            adapter = Mock()
+            adapter.config = SimpleNamespace(project_root=str(project_root))
+            adapter._get_credentials.return_value = SimpleNamespace(
+                seed_input_mode="file",
+                seed_input_writer_root=str(writer_root),
+                seed_input_runtime_root="/var/lib/feldera/dbt-seeds",
+            )
+
+            connector = FelderaAdapter.seed_file_input_connector(adapter, "pipe", "seed", "seeds/seed.csv")
+            copied_path = next(writer_root.glob("*.csv"))
+            self.assertEqual(copied_path.read_bytes(), original)
+            self.assertEqual(connector["transport"]["name"], "file_input")
+            self.assertEqual(connector["transport"]["config"], {
+                "path": f"/var/lib/feldera/dbt-seeds/{copied_path.name}",
+                "follow": False,
+            })
+            self.assertEqual(connector["format"], {"name": "csv", "config": {"headers": True}})
+            self.assertEqual(connector["labels"], ["dbt_seed"])
+            self.assertFalse(connector["distributed"])
+
+            seed_path.write_bytes(b"id,name\r\n2,beta\r\n")
+            changed = FelderaAdapter.seed_file_input_connector(adapter, "pipe", "seed", "seeds/seed.csv")
+            self.assertNotEqual(changed["transport"]["config"]["path"], connector["transport"]["config"]["path"])
+            self.assertEqual(copied_path.read_bytes(), original)
+
+    def test_file_seed_finalizer_does_not_push_http_rows(self):
+        adapter = Mock()
+        adapter._get_client.return_value = Mock()
+        adapter._get_credentials.return_value = SimpleNamespace(
+            compilation_profile="dev",
+            spark_compat=False,
+            workers=1,
+            timeout=30,
+            progress_timeout=30,
+            runtime_config={},
+            pipeline_start_mode="accepted",
+        )
+        adapter._read_udfs.return_value = ("", "", "")
+        adapter._convert_agate_rows.return_value = [{"id": 1}]
+        adapter.seed_input_mode.return_value = "file"
+        with (
+            patch("dbt.adapters.feldera.impl._pipeline_state.get_pending_seed_pipelines", return_value=["pipe"]),
+            patch("dbt.adapters.feldera.impl._pipeline_state.pop_pending_seeds", return_value=[("seed", None, {})]),
+            patch("dbt.adapters.feldera.impl._pipeline_state.deploy", return_value=Mock()) as deploy,
+            patch("dbt.adapters.feldera.impl._pipeline_state.get_pipelines_with_views", return_value=[]),
+        ):
+            FelderaAdapter.finalize_seeds(adapter)
+        self.assertEqual(deploy.call_args.kwargs["start_mode"], "accepted")
+        adapter.push_seed_data.assert_not_called()
 
     def test_safe_finalize_macro_refuses_failed_nodes(self):
         from jinja2 import Environment

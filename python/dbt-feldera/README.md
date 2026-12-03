@@ -74,6 +74,10 @@ my_project:
       compilation_profile: dev       # dev | unoptimized | optimized
       workers: 4
       no_progress_timeout: 3600     # seconds without observable pipeline progress
+      pipeline_start_mode: accepted # accepted | running; default: running
+      seed_input_mode: file         # file | http; default: http
+      seed_input_writer_root: /mnt/private/dbt-seeds
+      seed_input_runtime_root: /var/lib/feldera/dbt-seeds
 ```
 
 `no_progress_timeout` defaults to 3600 seconds. The legacy `timeout` setting
@@ -83,6 +87,29 @@ responses are reconciled against HTTP input counters before resubmission;
 partial delivery or a pipeline restart requires a cold rebuild. Seed pushes
 wait for active bootstrap/commit work to finish. The ingress proxy's 30-second
 request timeout is server-side and is not extended by this adapter.
+
+### Accepted startup and private file seeds
+
+`pipeline_start_mode: accepted` returns after compilation succeeds, the start
+request is accepted, and a fresh pipeline read confirms the requested SQL,
+UDFs, runtime settings, and compilation profile. It does not wait for the
+pipeline to reach `RUNNING` or finish its initial backfill. Compilation and
+rejected or mismatched starts still fail the dbt command; later runtime errors
+remain visible in Feldera pipeline status. The default `running` mode retains
+the existing wait behavior.
+
+`seed_input_mode: file` writes each seed's original CSV bytes to an immutable,
+content-addressed file under `seed_input_writer_root`. Set
+`seed_input_runtime_root` to the corresponding mount path inside the Feldera
+runtime; both paths must address the same private shared volume and the
+runtime identity must be able to read it. The generated connector is finite
+(`follow: false`), CSV with headers, labeled `dbt_seed`, and single-reader.
+Delta table connectors wait for this label when the dbt project contains seed
+nodes. The adapter skips HTTP ingress in this mode. Keep the files available
+for pipeline restart/restore. This does not claim exactly-once delivery; a
+changed seed program/content can require a cold rebuild, and safe seed reuse
+continues to reject incompatible pipeline revisions. The default `http` mode
+is unchanged.
 
 ### Concept mapping
 
@@ -110,7 +137,11 @@ query.
 | `compilation_profile` | `dev`                   | SQL compilation profile: `dev` (fast compile), `unoptimized`, or `optimized` (best runtime performance)          |
 | `spark_compat` | `false` | Enable the fork's Spark SQL semantics. The `spark_compat` project variable overrides the profile. Requires the fork's compiler, manager, and Python SDK. |
 | `workers`             | `4`                     | Number of pipeline worker threads                                                                                |
-| `timeout`             | `300`                   | Max wait (seconds) for pipeline compilation + startup                                                            |
+| `timeout`             | `300`                   | Legacy wait fallback when `no_progress_timeout` is unset                                                               |
+| `pipeline_start_mode` | `running`               | `running` waits for startup; `accepted` returns after accepted-start revision verification                           |
+| `seed_input_mode`     | `http`                  | `http` pushes seed rows; `file` uses private finite file connectors                                                     |
+| `seed_input_writer_root` | _(none)_              | Absolute path where the dbt process writes immutable seed CSVs                                                         |
+| `seed_input_runtime_root` | _(none)_             | Absolute path to the same shared volume from the Feldera runtime                                                      |
 
 ## Materializations
 

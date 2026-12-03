@@ -39,6 +39,10 @@ class FelderaCredentials(Credentials):
     runtime_config: Optional[dict[str, Any]] = None
     timeout: int = 3600
     no_progress_timeout: Optional[int] = None
+    pipeline_start_mode: str = "running"
+    seed_input_mode: str = "http"
+    seed_input_writer_root: Optional[str] = None
+    seed_input_runtime_root: Optional[str] = None
     # Seconds a seed push may wait for an unreachable pipeline, e.g. during a catchup commit.
     seed_ingress_timeout: int = 86400
 
@@ -63,4 +67,8 @@ class FelderaCredentials(Credentials):
             "compilation_profile",
             "spark_compat",
             "workers",
+            "pipeline_start_mode",
+            "seed_input_mode",
+            "seed_input_writer_root",
+            "seed_input_runtime_root",
         )

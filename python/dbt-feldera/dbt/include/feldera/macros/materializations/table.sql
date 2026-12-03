@@ -9,6 +9,31 @@
     {%- set pipeline_name = config.get('pipeline_name', model.schema) -%}
     {%- set table_name = this.identifier -%}
     {%- set connectors = config.get('connectors', []) -%}
+    {%- if adapter.seed_input_mode() == 'file' -%}
+        {%- set seed_graph = namespace(has_seeds=false) -%}
+        {%- for node in graph.nodes.values() -%}
+            {%- if node.resource_type == 'seed' and node.config.enabled -%}
+                {%- set seed_graph.has_seeds = true -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {%- if seed_graph.has_seeds -%}
+            {%- for connector in connectors -%}
+                {%- set transport = connector.get('transport', {}) -%}
+                {%- if transport.get('name') == 'delta_table_input' -%}
+                    {%- set start_after = connector.get('start_after', []) -%}
+                    {%- if start_after is string -%}
+                        {%- set start_after = [start_after] -%}
+                    {%- elif not start_after -%}
+                        {%- set start_after = [] -%}
+                    {%- endif -%}
+                    {%- if 'dbt_seed' not in start_after -%}
+                        {%- do start_after.append('dbt_seed') -%}
+                    {%- endif -%}
+                    {%- do connector.update({'start_after': start_after}) -%}
+                {%- endif -%}
+            {%- endfor -%}
+        {%- endif -%}
+    {%- endif -%}
     {%- set stored = config.get('stored', false) -%}
     {%- set lateness = config.get('lateness', {}) -%}
     {%- set table_options = [] -%}

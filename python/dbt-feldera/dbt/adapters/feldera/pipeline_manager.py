@@ -325,6 +325,7 @@ class PipelineStateManager:
         spark_compat: bool = False,
         create_only: bool = False,
         require_existing: bool = False,
+        start_mode: str = "running",
     ) -> Pipeline:
         """
         Deploy the assembled pipeline to Feldera.
@@ -343,6 +344,9 @@ class PipelineStateManager:
         :param require_existing: Fail unless an identical running pipeline exists.
         :return: The deployed Pipeline object.
         """
+        if start_mode not in ("running", "accepted"):
+            raise ValueError("pipeline_start_mode must be 'running' or 'accepted'")
+
         with self._lock:
             sql = "\n\n".join(part for part in (udf_sql.strip(), self.assemble_program(pipeline)) if part)
             if not sql.strip():
@@ -404,9 +408,19 @@ class PipelineStateManager:
             self._wait_for_compilation(p, timeout)
             logger.info("Pipeline '%s' compiled successfully, starting...", pipeline)
 
-            p.start(wait=False)
-            wait_for_pipeline(p, timeout, "running")
-            logger.info("Pipeline '%s' is running", pipeline)
+            p = self._start_pipeline(
+                client=client,
+                name=pipeline,
+                pipeline=p,
+                timeout=timeout,
+                start_mode=start_mode,
+                sql=sql,
+                udf_rust=udf_rust,
+                udf_toml=udf_toml,
+                runtime_config=config,
+                compilation_profile=compilation_profile,
+                spark_compat=spark_compat,
+            )
 
             self._deployed_sql[pipeline] = sql
             self._pipelines[pipeline] = p
@@ -425,6 +439,7 @@ class PipelineStateManager:
         udf_rust: str = "",
         udf_toml: str = "",
         spark_compat: bool = False,
+        start_mode: str = "running",
     ) -> Pipeline:
         """
         Update and redeploy an existing pipeline with new views.
@@ -453,6 +468,9 @@ class PipelineStateManager:
             restarting so state is recomputed from scratch.
         :return: The updated Pipeline object.
         """
+        if start_mode not in ("running", "accepted"):
+            raise ValueError("pipeline_start_mode must be 'running' or 'accepted'")
+
         with self._lock:
             local_views = self._views.get(pipeline, {})
             if not local_views:
@@ -481,6 +499,7 @@ class PipelineStateManager:
                     udf_rust,
                     udf_toml,
                     spark_compat=spark_compat,
+                    start_mode=start_mode,
                 )
 
             # Extract only CREATE TABLE statements from existing SQL
@@ -552,9 +571,19 @@ class PipelineStateManager:
 
             logger.info("Pipeline '%s' recompiled with views, starting...", pipeline)
 
-            p.start(wait=False)
-            wait_for_pipeline(p, timeout, "running")
-            logger.info("Pipeline '%s' is running with views", pipeline)
+            p = self._start_pipeline(
+                client=client,
+                name=pipeline,
+                pipeline=p,
+                timeout=timeout,
+                start_mode=start_mode,
+                sql=full_sql,
+                udf_rust=udf_rust,
+                udf_toml=udf_toml,
+                runtime_config=config,
+                compilation_profile=compilation_profile,
+                spark_compat=spark_compat,
+            )
 
             self._deployed_sql[pipeline] = full_sql
             self._pipelines[pipeline] = p
@@ -588,6 +617,48 @@ class PipelineStateManager:
         from dbt.adapters.feldera.sqlglot_parser import parser
 
         return parser.extract_table_names(table_ddls)
+
+    @staticmethod
+    def _start_pipeline(
+        client: FelderaClient,
+        name: str,
+        pipeline: Pipeline,
+        timeout: int,
+        start_mode: str,
+        sql: str,
+        udf_rust: str,
+        udf_toml: str,
+        runtime_config: dict[str, Any],
+        compilation_profile: str,
+        spark_compat: bool,
+    ) -> Pipeline:
+        if start_mode not in ("running", "accepted"):
+            raise ValueError("pipeline_start_mode must be 'running' or 'accepted'")
+
+        pipeline.start(wait=False)
+        if start_mode == "running":
+            wait_for_pipeline(pipeline, timeout, "running")
+            logger.info("Pipeline '%s' is running", name)
+            return pipeline
+
+        accepted = Pipeline.get(name, client)
+        program_config = accepted.program_config()
+        comparisons = {
+            "program_code": accepted.program_code() == sql,
+            "udf_rust": accepted.udf_rust() == udf_rust,
+            "udf_toml": accepted.udf_toml() == udf_toml,
+            "runtime_config": _normalize_runtime_config(vars(accepted.runtime_config()))
+            == _normalize_runtime_config(runtime_config),
+            "compilation_profile": program_config.get("profile") == compilation_profile,
+            "spark_compat": program_config.get("spark_compat", False) == spark_compat,
+        }
+        differing_fields = [field for field, matches in comparisons.items() if not matches]
+        if differing_fields:
+            raise RuntimeError(
+                f"Pipeline '{name}' start was accepted for a different revision: {', '.join(differing_fields)}"
+            )
+        logger.info("Pipeline '%s' start accepted for the compiled revision; startup continues asynchronously", name)
+        return accepted
 
     @staticmethod
     def _wait_for_compilation(
