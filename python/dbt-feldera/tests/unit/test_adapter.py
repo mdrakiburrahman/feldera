@@ -237,13 +237,13 @@ class TestSafeSeedReuse(unittest.TestCase):
             seed_path.parent.mkdir()
             original = bytes.fromhex("efbbbf") + b"id,name\r\n1,alpha\r\n"
             seed_path.write_bytes(original)
-            writer_root = project_root / "shared"
+            writer_root = project_root / "target" / "seed-files"
             adapter = Mock()
             adapter.config = SimpleNamespace(project_root=str(project_root))
             adapter._get_credentials.return_value = SimpleNamespace(
                 seed_input_mode="file",
-                seed_input_writer_root=str(writer_root),
-                seed_input_runtime_root="/var/lib/feldera/dbt-seeds",
+                seed_input_writer_root="target/seed-files",
+                seed_input_runtime_root="/feldera-seeds",
             )
 
             connector = FelderaAdapter.seed_file_input_connector(adapter, "pipe", "seed", "seeds/seed.csv")
@@ -254,7 +254,7 @@ class TestSafeSeedReuse(unittest.TestCase):
             self.assertEqual(unchanged["transport"]["config"]["path"], connector["transport"]["config"]["path"])
             self.assertEqual(connector["transport"]["name"], "file_input")
             self.assertEqual(connector["transport"]["config"], {
-                "path": f"/var/lib/feldera/dbt-seeds/{copied_path.name}",
+                "path": f"/feldera-seeds/{copied_path.name}",
                 "follow": False,
             })
             self.assertEqual(connector["format"], {"name": "csv", "config": {"headers": True}})

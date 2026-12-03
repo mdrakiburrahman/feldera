@@ -531,9 +531,10 @@ class FelderaAdapter(BaseAdapter):
 
         writer_root_value = Path(credentials.seed_input_writer_root).expanduser()
         runtime_root = Path(credentials.seed_input_runtime_root)
-        if not writer_root_value.is_absolute() or not runtime_root.is_absolute():
-            raise ValueError("seed input writer and runtime roots must be absolute paths")
-        writer_root = writer_root_value.resolve()
+        if not runtime_root.is_absolute():
+            raise ValueError("seed_input_runtime_root must be an absolute path")
+        writer_root = writer_root_value if writer_root_value.is_absolute() else project_root / writer_root_value
+        writer_root = writer_root.resolve()
         writer_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(writer_root, 0o700)
 

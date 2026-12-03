@@ -76,8 +76,8 @@ my_project:
       no_progress_timeout: 3600     # seconds without observable pipeline progress
       pipeline_start_mode: accepted # accepted | running; default: running
       seed_input_mode: file         # file | http; default: http
-      seed_input_writer_root: /mnt/private/dbt-seeds
-      seed_input_runtime_root: /var/lib/feldera/dbt-seeds
+      seed_input_writer_root: target/seed-files
+      seed_input_runtime_root: /feldera-seeds
 ```
 
 `no_progress_timeout` defaults to 3600 seconds. The legacy `timeout` setting
@@ -99,7 +99,8 @@ remain visible in Feldera pipeline status. The default `running` mode retains
 the existing wait behavior.
 
 `seed_input_mode: file` writes each seed's original CSV bytes to an immutable,
-content-addressed file under `seed_input_writer_root`. Set
+content-addressed file under `seed_input_writer_root` (relative paths resolve
+from the dbt project root; absolute paths are also accepted). Set
 `seed_input_runtime_root` to the corresponding mount path inside the Feldera
 runtime; both paths must address the same private shared volume and the
 runtime identity must be able to read it. The generated connector is finite
@@ -141,7 +142,7 @@ query.
 | `timeout`             | `3600`                  | Legacy fallback when `no_progress_timeout` is unset                                                                    |
 | `pipeline_start_mode` | `running`               | `running` waits for startup; `accepted` returns after accepted-start revision verification                           |
 | `seed_input_mode`     | `http`                  | `http` pushes seed rows; `file` uses private finite file connectors                                                     |
-| `seed_input_writer_root` | _(none)_              | Absolute path where the dbt process writes immutable seed CSVs                                                         |
+| `seed_input_writer_root` | _(none)_              | Project-relative or absolute path where dbt writes immutable seed CSVs                                                  |
 | `seed_input_runtime_root` | _(none)_             | Absolute path to the same shared volume from the Feldera runtime                                                      |
 
 ## Materializations
