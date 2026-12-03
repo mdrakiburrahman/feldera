@@ -15,7 +15,7 @@
     {%- set column_override = model['config'].get('column_types', {}) -%}
     {%- set quote_seed_column = model['config'].get('quote_columns', none) -%}
     {%- set stored = model['config'].get('stored', false) -%}
-    {%- set seed_connector = adapter.seed_file_input_connector(pipeline_name, table_name, model.original_file_path) -%}
+    {%- set seed_connector = adapter.seed_file_input_connector(pipeline_name, table_name, model.original_file_path, model.package_name) -%}
 
     {# Build column definitions from agate table schema #}
     {%- set column_defs = [] -%}

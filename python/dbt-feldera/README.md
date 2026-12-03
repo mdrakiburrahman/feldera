@@ -100,7 +100,9 @@ the existing wait behavior.
 
 `seed_input_mode: file` writes each seed's original CSV bytes to an immutable,
 content-addressed file under `seed_input_writer_root` (relative paths resolve
-from the dbt project root; absolute paths are also accepted). Set
+from the dbt project root; absolute paths are also accepted). Seeds from
+installed dbt packages, including local packages, are read from their package
+root. Set
 `seed_input_runtime_root` to the corresponding mount path inside the Feldera
 runtime; both paths must address the same private shared volume and the
 runtime identity must be able to read it. The generated connector is finite

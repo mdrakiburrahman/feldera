@@ -266,6 +266,37 @@ class TestSafeSeedReuse(unittest.TestCase):
             self.assertNotEqual(changed["transport"]["config"]["path"], connector["transport"]["config"]["path"])
             self.assertEqual(copied_path.read_bytes(), original)
 
+    def test_seed_file_connector_resolves_package_seeds_from_package_root(self):
+        with TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir) / "project"
+            package_source = Path(temp_dir) / "common"
+            (package_source / "seeds").mkdir(parents=True)
+            original = b"id\n1\n"
+            (package_source / "seeds" / "roster.csv").write_bytes(original)
+            (project_root / "dbt_packages").mkdir(parents=True)
+            (project_root / "dbt_packages" / "common").symlink_to(package_source)
+            adapter = Mock()
+            package = SimpleNamespace(project_root=str(project_root / "dbt_packages" / "common"))
+            adapter.config = SimpleNamespace(
+                project_root=str(project_root),
+                project_name="project",
+                load_dependencies=lambda: {"common": package},
+            )
+            adapter._get_credentials.return_value = SimpleNamespace(
+                seed_input_mode="file",
+                seed_input_writer_root="target/seed-files",
+                seed_input_runtime_root="/feldera-seeds",
+            )
+
+            connector = FelderaAdapter.seed_file_input_connector(
+                adapter, "pipe", "roster", "seeds/roster.csv", "common"
+            )
+            filename = f"{hashlib.sha256(original).hexdigest()}.csv"
+            self.assertEqual(connector["transport"]["config"]["path"], f"/feldera-seeds/{filename}")
+            self.assertEqual((project_root / "target" / "seed-files" / filename).read_bytes(), original)
+            with self.assertRaises(ValueError):
+                FelderaAdapter.seed_file_input_connector(adapter, "pipe", "roster", "../project/x.csv", "common")
+
     def test_file_seed_finalizer_does_not_push_http_rows(self):
         adapter = Mock()
         adapter._get_client.return_value = Mock()
@@ -331,7 +362,13 @@ class TestSafeSeedReuse(unittest.TestCase):
             "distributed": False,
         }
         adapter.seed_file_input_connector.return_value = connector
-        model = {"schema": "pipe", "name": "seed", "original_file_path": "seeds/seed.csv", "config": {}}
+        model = {
+            "schema": "pipe",
+            "name": "seed",
+            "original_file_path": "seeds/seed.csv",
+            "package_name": "pkg",
+            "config": {},
+        }
         table = SimpleNamespace(column_names=["id"])
         env = Environment(extensions=["jinja2.ext.do"])
         env.globals.update(
@@ -344,7 +381,7 @@ class TestSafeSeedReuse(unittest.TestCase):
         sql = adapter.register_table.call_args.args[2]
         self.assertIn("/feldera-seeds/a.csv", sql)
         self.assertIn("dbt_seed", sql)
-        adapter.seed_file_input_connector.assert_called_once_with("pipe", "seed", "seeds/seed.csv")
+        adapter.seed_file_input_connector.assert_called_once_with("pipe", "seed", "seeds/seed.csv", "pkg")
 
     def test_seed_macro_materializes_only_when_safe_reuse_is_enabled(self):
         from jinja2 import Environment

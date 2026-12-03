@@ -514,18 +514,30 @@ class FelderaAdapter(BaseAdapter):
         return mode
 
     @available
-    def seed_file_input_connector(self, pipeline_name: str, table_name: str, original_file_path: str) -> dict | None:
+    def seed_file_input_connector(
+        self,
+        pipeline_name: str,
+        table_name: str,
+        original_file_path: str,
+        package_name: str | None = None,
+    ) -> dict | None:
         """Copy the dbt seed into a private shared mount and return a finite input connector."""
         if self.seed_input_mode() == "http":
             return None
 
         credentials = self._get_credentials()
         project_root = Path(self.config.project_root).resolve()
-        source = (project_root / original_file_path).resolve()
+        package_root = project_root
+        if package_name and package_name != self.config.project_name:
+            package = self.config.load_dependencies().get(package_name)
+            if package is None:
+                raise ValueError(f"dbt package for seed is not installed: {package_name}")
+            package_root = Path(package.project_root).resolve()
+        source = (package_root / original_file_path).resolve()
         try:
-            source.relative_to(project_root)
+            source.relative_to(package_root)
         except ValueError as exc:
-            raise ValueError("dbt seed source must be inside the project directory") from exc
+            raise ValueError("dbt seed source must be inside its project or package directory") from exc
         if not source.is_file():
             raise FileNotFoundError(f"dbt seed source does not exist: {original_file_path}")
 
