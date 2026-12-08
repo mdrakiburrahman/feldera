@@ -10,6 +10,8 @@ Source edition can be found on github.
 
 ## Unreleased
 
+- dbt-feldera no longer adds a file-seed start dependency to explicitly paused
+  Delta inputs; user-supplied dependencies are preserved.
 - `MIN` over window frames ignores NULL partial results, including mixed-NULL `ROWS` and `RANGE` frames.
 - dbt-feldera isolated unit tests preserve profile storage settings without
   adding storage bounds or implicitly enabling storage autoscaling.

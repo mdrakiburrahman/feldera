@@ -19,7 +19,7 @@
         {%- if seed_graph.has_seeds -%}
             {%- for connector in connectors -%}
                 {%- set transport = connector.get('transport', {}) -%}
-                {%- if transport.get('name') == 'delta_table_input' -%}
+                {%- if transport.get('name') == 'delta_table_input' and not connector.get('paused', false) -%}
                     {%- set start_after = connector.get('start_after', []) -%}
                     {%- if start_after is string -%}
                         {%- set start_after = [start_after] -%}

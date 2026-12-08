@@ -1,6 +1,8 @@
+import json
 from unittest.mock import patch
 
 import agate
+import pytest
 
 from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.feldera.connections import FelderaConnectionManager
@@ -73,8 +75,22 @@ def test_default_view_connectors_dispatch_and_overrides(tmp_path, monkeypatch):
         assert "connectors" not in table_sql["source"]
 
 
-
-def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("connector_options", "expected_start_after"),
+    [
+        pytest.param({}, ["dbt_seed"], id="default"),
+        pytest.param({"paused": False}, ["dbt_seed"], id="unpaused"),
+        pytest.param({"start_after": ["reference_data"]}, ["reference_data", "dbt_seed"], id="dependencies"),
+        pytest.param({"paused": True}, None, id="paused"),
+        pytest.param({"paused": True, "start_after": ["reference_data"]}, ["reference_data"], id="paused-dependencies"),
+        pytest.param(
+            {"paused": True, "start_after": "reference_data"}, "reference_data", id="paused-string-dependency"
+        ),
+    ],
+)
+def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(
+    tmp_path, monkeypatch, connector_options, expected_start_after
+):
     (tmp_path / "models").mkdir()
     (tmp_path / "seeds").mkdir()
     (tmp_path / "dbt_project.yml").write_text(
@@ -87,8 +103,9 @@ def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(tmp_path, m
         "      seed_input_mode: file\n      seed_input_writer_root: /tmp/seed-files\n"
         "      seed_input_runtime_root: /feldera-seeds\n"
     )
+    connector = {"transport": {"name": "delta_table_input"}, **connector_options}
     (tmp_path / "models" / "source.sql").write_text(
-        "{{ config(materialized='table', connectors=[{'transport': {'name': 'delta_table_input'}}]) }} id BIGINT"
+        f"{{{{ config(materialized='table', connectors=[{connector!r}]) }}}} id BIGINT"
     )
     seed = tmp_path / "seeds" / "seed.csv"
     seed.write_text("id\n1\n")
@@ -113,10 +130,13 @@ def test_delta_inputs_wait_for_seed_files_only_when_seed_nodes_exist(tmp_path, m
     ):
         result = dbtRunner().invoke(["run", "--profiles-dir", str(tmp_path), "--no-partial-parse"])
         assert result.success, str(result.exception)
-        assert "dbt_seed" in table_sql["source"]
+        expected_connector = dict(connector)
+        if expected_start_after is not None:
+            expected_connector["start_after"] = expected_start_after
+        assert json.loads(table_sql["source"].split("'connectors' = '", 1)[1].split("'", 1)[0]) == [expected_connector]
 
         seed.unlink()
         table_sql.clear()
         result = dbtRunner().invoke(["run", "--profiles-dir", str(tmp_path), "--no-partial-parse"])
         assert result.success, str(result.exception)
-        assert "dbt_seed" not in table_sql["source"]
+        assert json.loads(table_sql["source"].split("'connectors' = '", 1)[1].split("'", 1)[0]) == [connector]

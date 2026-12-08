@@ -107,8 +107,12 @@ root. Set
 runtime; both paths must address the same private shared volume and the
 runtime identity must be able to read it. The generated connector is finite
 (`follow: false`), CSV with headers, labeled `dbt_seed`, and single-reader.
-Delta table connectors wait for this label when the dbt project contains seed
-nodes. The adapter skips HTTP ingress in this mode. Keep the files available
+Delta table connectors not configured with `paused: true` wait for this label
+when the dbt project contains seed nodes. Explicitly paused connectors retain
+any user-supplied `start_after` unchanged; the adapter does not add `dbt_seed`,
+which could resume them automatically. When starting paused inputs manually,
+wait for seed completion first.
+The adapter skips HTTP ingress in this mode. Keep the files available
 for pipeline restart/restore. This does not claim exactly-once delivery; a
 changed seed program/content can require a cold rebuild, and safe seed reuse
 continues to reject incompatible pipeline revisions. The default `http` mode
