@@ -1,5 +1,7 @@
 import hashlib
+import json
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,9 +10,14 @@ from unittest.mock import Mock, patch
 
 import agate
 import pyarrow as pa
+import requests
+from feldera.rest.errors import FelderaAPIError, FelderaTimeoutError
+from feldera.rest.feldera_client import FelderaClient
 
 from dbt.adapters.feldera.connections import FelderaConnectionManager
+from dbt.adapters.feldera.credentials import FelderaCredentials
 from dbt.adapters.feldera.impl import FelderaAdapter
+from dbt.adapters.feldera.pipeline_manager import PipelineStateManager
 
 
 class TestSafeSeedReuse(unittest.TestCase):
@@ -415,6 +422,151 @@ class TestSafeSeedReuse(unittest.TestCase):
             sql = adapter.register_table.call_args.args[2]
             self.assertEqual("WITH ('materialized' = 'true')" in sql, enabled)
             self.assertEqual(adapter.stash_seed.call_count, int(enabled))
+
+
+class TestCreateOnlyFinalization(unittest.TestCase):
+    @contextmanager
+    def finalization(self, create_only, outcome=409, seeded=True, stash=False):
+        from jinja2 import Environment
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "seeds").mkdir()
+            (root / "seeds" / "seed.csv").write_bytes(b"id\n1\n")
+            credentials = FelderaCredentials(
+                database="feldera",
+                schema="synthetic",
+                pipeline_create_only=create_only,
+                pipeline_start_mode="accepted",
+                seed_input_mode="file",
+                seed_input_writer_root="target/seed-files",
+                seed_input_runtime_root="/synthetic-seeds",
+            )
+            adapter = Mock()
+            adapter.config = SimpleNamespace(project_root=str(root), project_name="synthetic")
+            adapter._get_credentials.return_value = credentials
+            adapter.seed_input_mode = lambda: FelderaAdapter.seed_input_mode(adapter)
+            adapter.seed_file_input_connector = lambda *args: FelderaAdapter.seed_file_input_connector(adapter, *args)
+            adapter.register_table = lambda *args: FelderaAdapter.register_table(adapter, *args)
+            adapter.convert_type = lambda *_: "BIGINT"
+            adapter.quote_seed_column = lambda name, _: f'"{name}"'
+            adapter._read_udfs.return_value = ("CREATE FUNCTION toy(x BIGINT) RETURNS BIGINT;", "rust\r\n", "toml\r\n")
+            adapter._convert_agate_rows.return_value = [{"id": 1}]
+            manager = PipelineStateManager()
+            calls, payloads = [], []
+
+            def response(status, body):
+                result = requests.Response()
+                result.status_code = status
+                result.headers["content-type"] = "application/json"
+                result._content = json.dumps(body).encode()
+                return result
+
+            def get(url, **kwargs):
+                calls.append(("GET", url))
+                return response(404, {"error_code": "UnknownPipelineName", "message": "synthetic missing name"})
+
+            def post(url, **kwargs):
+                calls.append(("POST", url))
+                self.assertEqual(url, "http://127.0.0.1:1/v0/pipelines")
+                payloads.append(json.loads(kwargs["data"]))
+                if outcome == "timeout":
+                    raise requests.exceptions.ReadTimeout("synthetic unconfirmed create")
+                if outcome == 201:
+                    return response(201, {"id": "00000000-0000-0000-0000-000000000001", **payloads[-1]})
+                return response(outcome, {"error_code": "SyntheticDenial", "message": "synthetic response"})
+
+            def put(url, **kwargs):
+                calls.append(("PUT", url))
+                payloads.append(json.loads(kwargs["data"]))
+                return response(403, {"error_code": "SyntheticDenial", "message": "synthetic denied update"})
+
+            with (
+                patch("dbt.adapters.feldera.impl._pipeline_state", manager),
+                patch.object(FelderaClient, "get_config", return_value=SimpleNamespace(version="0.392.0")),
+                patch("requests.get", new=get),
+                patch("requests.post", new=post),
+                patch("requests.put", new=put),
+                patch("requests.patch", side_effect=AssertionError("unexpected PATCH")),
+                patch("requests.delete", side_effect=AssertionError("unexpected DELETE")),
+                patch.object(manager, "_wait_for_compilation") as compilation,
+                patch.object(manager, "_start_pipeline") as start,
+            ):
+                adapter._get_client.return_value = FelderaClient("http://127.0.0.1:1", api_key="", tenant="")
+                if seeded:
+                    macro_path = Path(__file__).parents[2] / "dbt/include/feldera/macros/materializations/seed.sql"
+                    env = Environment(extensions=["jinja2.ext.do"])
+                    env.globals.update(
+                        adapter=adapter, var=lambda name, default=None: default, **{"return": lambda _: ""}
+                    )
+                    model = {
+                        "schema": "synthetic",
+                        "name": "seed",
+                        "original_file_path": "seeds/seed.csv",
+                        "package_name": "synthetic",
+                        "config": {},
+                    }
+                    env.from_string(macro_path.read_text()).make_module().feldera__create_csv_table(
+                        model, SimpleNamespace(column_names=["id"])
+                    )
+                    adapter.stash_seed.assert_not_called()
+                    self.assertNotIn("'materialized' = 'true'", manager.assemble_program("synthetic"))
+                    self.assertEqual(manager.get_pending_seed_pipelines(), [])
+                    if stash:
+                        manager.stash_seed("synthetic", "seed", None, {})
+                manager.register_view(
+                    "synthetic",
+                    "v",
+                    "CREATE VIEW v AS SELECT id FROM seed" if seeded else "CREATE VIEW v AS SELECT 1 AS id",
+                )
+                yield adapter, manager, calls, payloads, compilation, start
+
+    def test_fresh_finalization_posts_equivalent_program_and_never_falls_back(self):
+        with self.finalization(False) as (adapter, manager, calls, payloads, compilation, start):
+            with self.assertRaises(FelderaAPIError):
+                FelderaAdapter.finalize_seeds(adapter, safe_seed_reuse=False)
+            self.assertEqual([method for method, _ in calls], ["GET", "GET", "GET", "PUT"])
+            ordinary = payloads[0]
+            start.assert_not_called()
+
+        for outcome in (403, 409, 503, 504, "timeout"):
+            with self.subTest(outcome=outcome), self.finalization(True, outcome) as fixture:
+                adapter, manager, calls, payloads, compilation, start = fixture
+                with self.assertRaises(FelderaTimeoutError if outcome == "timeout" else FelderaAPIError):
+                    FelderaAdapter.finalize_seeds(adapter, safe_seed_reuse=False)
+                self.assertEqual([method for method, _ in calls], ["GET", "POST"])
+                self.assertEqual(payloads[0], ordinary)
+                self.assertEqual(payloads[0]["udf_rust"], "rust\r\n")
+                self.assertEqual(payloads[0]["udf_toml"], "toml\r\n")
+                compilation.assert_not_called()
+                start.assert_not_called()
+                self.assertNotIn("synthetic", manager._deployed_sql)
+
+    def test_confirmed_fresh_create_preserves_start_mode_and_compile_failure(self):
+        for seeded, stash in ((True, False), (True, True), (False, False)):
+            with self.subTest(seeded=seeded, stash=stash), self.finalization(True, 201, seeded, stash) as fixture:
+                adapter, manager, calls, payloads, compilation, start = fixture
+                self.assertEqual(FelderaAdapter.finalize_seeds(adapter, safe_seed_reuse=False), "")
+                self.assertEqual([method for method, _ in calls], ["GET", "POST"])
+                compilation.assert_called_once()
+                start.assert_called_once()
+                self.assertEqual(start.call_args.kwargs["start_mode"], "accepted")
+                adapter.push_seed_data.assert_not_called()
+        with self.finalization(True, 201) as (adapter, manager, calls, payloads, compilation, start):
+            compilation.side_effect = RuntimeError("synthetic compile error")
+            with self.assertRaisesRegex(RuntimeError, "compile error"):
+                FelderaAdapter.finalize_seeds(adapter, safe_seed_reuse=False)
+            start.assert_not_called()
+
+    def test_create_only_refuses_explicit_destructive_helpers(self):
+        adapter = Mock()
+        adapter._get_credentials.return_value = FelderaCredentials(
+            database="feldera", schema="synthetic", pipeline_create_only=True
+        )
+        for method in (FelderaAdapter.stop_pipeline, FelderaAdapter.drop_schema, FelderaAdapter.truncate_relation):
+            with self.subTest(method=method.__name__), self.assertRaisesRegex(RuntimeError, "pipeline_create_only"):
+                method(adapter, Mock())
+        adapter._get_client.assert_not_called()
 
 
 class TestResultTable(unittest.TestCase):

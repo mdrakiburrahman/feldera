@@ -88,6 +88,22 @@ partial delivery or a pipeline restart requires a cold rebuild. Seed pushes
 wait for active bootstrap/commit work to finish. The ingress proxy's 30-second
 request timeout is server-side and is not extended by this adapter.
 
+### Create-only fresh builds
+
+Set `pipeline_create_only: true` in the Feldera profile for an explicitly fresh
+build with a new pipeline name. Default: `false`. Both seed and view finalization
+use the SDK's create-only POST, independently of `feldera_safe_seed_reuse`.
+Seed DDL, file contents, UDFs, and program assembly are unchanged.
+
+An existing name or a failed/uncertain create raises an error; the adapter never
+falls back to replacement, update, stop, or storage clearing. Do not retry an
+uncertain create as an update: inspect it separately before another fresh build.
+A confirmed creation retains the configured `pipeline_start_mode` and compilation
+checks. This mode does not prove recovery or seed completion. Use it instead of
+`--full-refresh`; explicit stop, truncate, and delete requests are refused.
+Normal behavior is unchanged
+when the setting is off.
+
 ### Accepted startup and private file seeds
 
 `pipeline_start_mode: accepted` returns after compilation succeeds, the start
@@ -146,6 +162,7 @@ query.
 | `workers`             | `4`                     | Number of pipeline worker threads                                                                                |
 | `no_progress_timeout` | `3600`                  | Seconds without observable progress before waits and seed-ingress retries fail                                           |
 | `timeout`             | `3600`                  | Legacy fallback when `no_progress_timeout` is unset                                                                    |
+| `pipeline_create_only` | `false`                 | Create a fresh manager pipeline without ever replacing or updating an existing name                                   |
 | `pipeline_start_mode` | `running`               | `running` waits for startup; `accepted` returns after accepted-start revision verification                           |
 | `seed_input_mode`     | `http`                  | `http` pushes seed rows; `file` uses private finite file connectors                                                     |
 | `seed_input_writer_root` | _(none)_              | Project-relative or absolute path where dbt writes immutable seed CSVs                                                  |

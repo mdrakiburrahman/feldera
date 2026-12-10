@@ -40,6 +40,7 @@ class FelderaCredentials(Credentials):
     timeout: int = 3600
     no_progress_timeout: Optional[int] = None
     pipeline_start_mode: str = "running"
+    pipeline_create_only: bool = False
     seed_input_mode: str = "http"
     seed_input_writer_root: Optional[str] = None
     seed_input_runtime_root: Optional[str] = None
@@ -68,6 +69,7 @@ class FelderaCredentials(Credentials):
             "spark_compat",
             "workers",
             "pipeline_start_mode",
+            "pipeline_create_only",
             "seed_input_mode",
             "seed_input_writer_root",
             "seed_input_runtime_root",

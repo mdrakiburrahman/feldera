@@ -274,6 +274,8 @@ class FelderaAdapter(BaseAdapter):
             via ``relation.schema``.  The relation's identifier (table/view)
             is not relevant here — the entire pipeline is dropped.
         """
+        if getattr(self._get_credentials(), "pipeline_create_only", False):
+            raise RuntimeError("pipeline_create_only does not permit deleting or truncating an existing pipeline")
         pipeline_name = self._get_pipeline_name(relation.schema)
         client = self._get_client()
         _pipeline_state.stop(client, pipeline_name)
@@ -313,6 +315,8 @@ class FelderaAdapter(BaseAdapter):
 
         :param relation: The relation used to identify the pipeline.
         """
+        if getattr(self._get_credentials(), "pipeline_create_only", False):
+            raise RuntimeError("pipeline_create_only does not permit deleting or truncating an existing pipeline")
         pipeline_name = self._get_pipeline_name(relation.schema)
         client = self._get_client()
         _pipeline_state.stop(client, pipeline_name)
@@ -613,6 +617,7 @@ class FelderaAdapter(BaseAdapter):
             udf_sql=udf_sql,
             udf_rust=udf_rust,
             udf_toml=udf_toml,
+            create_only=getattr(creds, "pipeline_create_only", False),
         )
         return ""
 
@@ -640,6 +645,8 @@ class FelderaAdapter(BaseAdapter):
         :param pipeline_name: The pipeline (schema) name.
         :return: An empty string.
         """
+        if getattr(self._get_credentials(), "pipeline_create_only", False):
+            raise RuntimeError("pipeline_create_only does not permit stopping an existing pipeline")
         client = self._get_client()
         _pipeline_state.stop(client, pipeline_name)
         return ""
@@ -838,6 +845,7 @@ class FelderaAdapter(BaseAdapter):
 
         udf_sql, udf_rust, udf_toml = self._read_udfs(udf_sql_path, udf_rust_path, udf_toml_path)
 
+        create_only = getattr(creds, "pipeline_create_only", False)
         seed_input_mode = self.seed_input_mode()
         seed_pipelines = _pipeline_state.get_pending_seed_pipelines()
         for pipeline_name in seed_pipelines:
@@ -846,7 +854,7 @@ class FelderaAdapter(BaseAdapter):
             if safe_seed_reuse and full_refresh:
                 raise RuntimeError("Safe seed reuse does not permit --full-refresh; use a cold rebuild")
             existing = None
-            if safe_seed_reuse:
+            if safe_seed_reuse and not create_only:
                 try:
                     existing = Pipeline.get(pipeline_name, client)
                 except FelderaAPIError as exc:
@@ -865,8 +873,8 @@ class FelderaAdapter(BaseAdapter):
                 udf_sql=udf_sql,
                 udf_rust=udf_rust,
                 udf_toml=udf_toml,
-                replace=not safe_seed_reuse,
-                create_only=safe_seed_reuse and existing is None,
+                replace=not safe_seed_reuse and not create_only,
+                create_only=create_only or (safe_seed_reuse and existing is None),
                 require_existing=safe_seed_reuse and existing is not None,
             )
 
@@ -899,14 +907,15 @@ class FelderaAdapter(BaseAdapter):
                 continue
 
             logger.info("Updating pipeline '%s' with views", pipeline_name)
-            _pipeline_state.update_with_views(
+            finalize = _pipeline_state.deploy if create_only else _pipeline_state.update_with_views
+            finalize(
                 client,
                 pipeline_name,
                 compilation_profile=creds.compilation_profile,
                 spark_compat=creds.spark_compat if spark_compat is None else spark_compat,
                 workers=creds.workers,
                 timeout=creds.progress_timeout,
-                full_refresh=full_refresh,
+                **({"create_only": True} if create_only else {"full_refresh": full_refresh}),
                 runtime_config=creds.runtime_config,
                 start_mode=getattr(creds, "pipeline_start_mode", "running"),
                 udf_sql=udf_sql,
