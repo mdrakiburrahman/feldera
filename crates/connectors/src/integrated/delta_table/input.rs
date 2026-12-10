@@ -3885,6 +3885,9 @@ impl DeltaTableInputEndpointInner {
         read_size: Option<ReadSize>,
     ) -> Result<usize, AnyError> {
         let mut retry_count = 0;
+        let fail_on_partial_snapshot =
+            self.config.fail_on_partial_snapshot && self.distributed.is_some() && version.is_none();
+        let mut submitted_nonempty_batch = false;
         loop {
             match self
                 .execute_df_inner(
@@ -3894,6 +3897,8 @@ impl DeltaTableInputEndpointInner {
                     receiver,
                     &transaction,
                     read_size,
+                    fail_on_partial_snapshot,
+                    &mut submitted_nonempty_batch,
                 )
                 .await
             {
@@ -3904,6 +3909,17 @@ impl DeltaTableInputEndpointInner {
                 }
                 Err(e) => {
                     retry_count += 1;
+                    if fail_on_partial_snapshot && submitted_nonempty_batch {
+                        let message = format!(
+                            "error retrieving {descr} after {retry_count} attempts: {e}; \
+                             'fail_on_partial_snapshot' prevents retry because snapshot input \
+                             may already have been partially delivered; stopping does not \
+                             retract that input or roll back the transaction"
+                        );
+                        self.consumer
+                            .update_connector_health(ConnectorHealth::unhealthy(&message));
+                        return Err(anyhow!(message));
+                    }
                     if retry_count - 1 == max_retries {
                         let message = format!(
                             "error retrieving {descr} after {retry_count} attempts{}: {e}",
@@ -3987,6 +4003,8 @@ impl DeltaTableInputEndpointInner {
         receiver: &mut Receiver<PipelineState>,
         transaction: &Option<Option<String>>,
         read_size: Option<ReadSize>,
+        fail_on_partial_snapshot: bool,
+        submitted_nonempty_batch: &mut bool,
     ) -> Result<usize, String> {
         wait_running(receiver).await;
         let transaction = self.follow_start_transaction(transaction);
@@ -4002,12 +4020,15 @@ impl DeltaTableInputEndpointInner {
         // Limit the number of connectors simultaneously reading from Delta Lake.
         let mut token = Some(DELTA_READER_SEMAPHORE.acquire().await.unwrap());
 
-        let mut stream = match self.execute_stream(dataframe, read_size).await {
+        let stream = match self.execute_stream(dataframe, read_size).await {
             Err(e) => {
                 return Err(format!("{e:?}"));
             }
             Ok(stream) => stream,
         };
+        #[cfg(any(test, feature = "testing"))]
+        let stream = strict_snapshot_tests::wrap_stream(&self.config.uri, stream);
+        let mut stream = stream;
 
         let names = Arc::new(
             resolved_delta_names(
@@ -4082,6 +4103,15 @@ impl DeltaTableInputEndpointInner {
                 Ok(batch) => batch,
                 Err(e) => {
                     drop(job_queue);
+                    let error = format_datafusion_error(
+                        &self.datafusion,
+                        &format!("error retrieving batch {num_batches}"),
+                        &e,
+                    );
+                    // Leave the partial snapshot behind its barrier; no retry or completion marker.
+                    if fail_on_partial_snapshot && *submitted_nonempty_batch {
+                        return Err(error);
+                    }
                     // We don't have a way to rollback the transaction at this point. The best
                     // we can do is commit the transaction so it doesn't block the pipeline.
                     // This means that the connector will generate duplicate inputs on a retry.
@@ -4100,17 +4130,14 @@ impl DeltaTableInputEndpointInner {
                         Vec::new(),
                     );
 
-                    return Err(format_datafusion_error(
-                        &self.datafusion,
-                        &format!("error retrieving batch {num_batches}"),
-                        &e,
-                    ));
+                    return Err(error);
                 }
             };
             num_batches += 1;
             total_records += batch.num_rows();
 
             // Use the timestamp when the batch was retrieved as the ingestion timestamp.
+            *submitted_nonempty_batch |= batch.num_rows() != 0;
             job_queue.push_job((batch, timestamp)).await;
             timestamp = Utc::now();
         }
@@ -7536,6 +7563,10 @@ mod object_store_routing_tests {
 }
 
 #[cfg(any(test, feature = "testing"))]
+#[path = "strict_snapshot_tests.rs"]
+mod strict_snapshot_tests;
+
+#[cfg(any(test, feature = "testing"))]
 pub mod distributed_snapshot_tests {
     #[cfg(test)]
     use super::validate_distributed;
@@ -7874,6 +7905,8 @@ pub mod distributed_snapshot_tests {
                             &mut receiver,
                             &transaction,
                             None,
+                            false,
+                            &mut false,
                         )
                         .await
                         .is_err()

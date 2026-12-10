@@ -456,6 +456,21 @@ CREATE TABLE transaction(
 
 ## Retries and at-least-once delivery
 
+For a **distributed initial snapshot**, `"fail_on_partial_snapshot": true`
+opts out of retrying a read after any nonempty Arrow batch has been submitted
+to parsing. Failures before that point still use `max_retries`. Omitted or
+`false` preserves the default retry behavior described below. This option
+does not change single-host reads or transaction-log following.
+
+With this option, a read failure after partial submission is a fatal connector
+error: the connector does not retry that snapshot query, mark the snapshot
+complete, commit its transaction, report successful end-of-input, or proceed
+to following the log. Input may already have been delivered, including input
+still in parsing or queues. Stopping does **not** retract the prefix, globally
+roll back the transaction, or provide transparent recovery. Operator recovery
+must account for partial delivery and any downstream effects before restarting.
+Other hosts' behavior and a later restart are outside this in-process policy.
+
 When interacting with an object store such as Amazon S3, the Delta Lake connector must handle
 transient failures, including timeouts and expired authentication tokens.
 

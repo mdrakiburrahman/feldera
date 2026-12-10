@@ -816,6 +816,16 @@ pub struct DeltaTableReaderConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u32>,
 
+    /// Stop a distributed initial snapshot on read failure after any nonempty
+    /// batch has been submitted to parsing, rather than retrying the query.
+    ///
+    /// Earlier failures still use `max_retries`. A prefix may already have
+    /// been delivered; stopping does not retract it or roll back a transaction.
+    /// Does not change single-host reads or transaction-log following.
+    /// Defaults to false (the existing at-least-once retry behavior).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail_on_partial_snapshot: bool,
+
     /// Storage options for configuring backend object store.
     ///
     /// For specific options available for different storage backends, see:
@@ -1117,6 +1127,17 @@ mod read_tuning_tests {
             serialized.contains(r#""batch_size":512"#),
             "a set value must survive serialization; got: {serialized}"
         );
+        for extra in ["", r#","fail_on_partial_snapshot":false"#] {
+            let serialized = serde_json::to_value(config(extra)).unwrap();
+            assert!(serialized.get("fail_on_partial_snapshot").is_none());
+        }
+        let strict = config(r#","fail_on_partial_snapshot":true"#);
+        assert!(strict.object_store_config.is_empty());
+        let serialized = serde_json::to_value(strict).unwrap();
+        assert_eq!(serialized["fail_on_partial_snapshot"], true);
+        for key in ["batch_size", "scan_parallelism", "max_retries"] {
+            assert!(serialized.get(key).is_none(), "{key} was unexpectedly set");
+        }
     }
 }
 

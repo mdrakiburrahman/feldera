@@ -10,6 +10,9 @@ Source edition can be found on github.
 
 ## Unreleased
 
+- Distributed Delta inputs can opt in to `fail_on_partial_snapshot` to stop
+  rather than retry an initial snapshot read after a nonempty parser submission.
+  Default at-least-once retries and transaction-log following are unchanged.
 - Non-indexed Delta CDC outputs can opt in to a higher insert multiplicity with
   `max_insert_weight`; the default and the deletion limit are unchanged.
 - `MIN` over window frames ignores NULL partial results, including mixed-NULL `ROWS` and `RANGE` frames.
